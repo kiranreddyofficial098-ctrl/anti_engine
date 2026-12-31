@@ -1,0 +1,516 @@
+/**
+ * Main application controller for AntiEngine SPA.
+ */
+
+import {
+  deleteWorkflow,
+  fetchCollection,
+  fetchDataOverview,
+  fetchHealth,
+  fetchWorkflowDetail,
+  fetchWorkflows,
+  reseedDatabase,
+  streamWorkflow,
+} from './api.js';
+import { WorkflowDAG } from './dag.js';
+import {
+  renderCheckpointsView,
+  renderCollectionTable,
+  renderHistoryTable,
+  renderMetricsTableView,
+  renderPlanView,
+  renderResponseView,
+} from './views.js';
+
+const state = {
+  isRunning: false,
+  activeThreadId: null,
+  activeThreadTurns: 0,
+  currentWorkflowId: null,
+  lastQuery: '',
+  sharedState: {},
+  checkpoints: [],
+  events: [],
+  stateSlice: 'all',
+  dataCollection: 'inventory',
+  dataPage: 0,
+  dataLimit: 25,
+  dataSearch: '',
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => Array.from(document.querySelectorAll(sel));
+
+let dag;
+
+function toast(message, kind = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = message;
+  $('#toast-container').appendChild(el);
+  setTimeout(() => el.remove(), 3600);
+}
+
+function setRunBadge(status, label) {
+  const text = label || status;
+  const el = $('#run-status-badge');
+  if (el) {
+    el.className = `run-status-badge ${status}`;
+    el.textContent = text;
+  }
+  const dot = $('#rail-toggle-dot');
+  if (dot) dot.className = `rail-toggle-dot ${status}`;
+  const stateTxt = $('#rail-toggle-state');
+  if (stateTxt) stateTxt.textContent = text;
+}
+
+function setRailCollapsed(collapsed) {
+  const orch = $('#view-orchestrator');
+  const toggleBtn = $('#toggle-rail-btn');
+  if (!orch || !toggleBtn) return;
+  orch.classList.toggle('rail-collapsed', collapsed);
+  toggleBtn.setAttribute('aria-expanded', String(!collapsed));
+  localStorage.setItem('antiengine_rail_collapsed', collapsed ? '1' : '0');
+}
+
+function toggleRail() {
+  const orch = $('#view-orchestrator');
+  const isCollapsed = orch.classList.contains('rail-collapsed');
+  setRailCollapsed(!isCollapsed);
+}
+
+function updateThreadBanner() {
+  const banner = $('#thread-banner');
+  if (state.activeThreadId) {
+    banner.classList.remove('hidden');
+    $('#active-thread-id').textContent = state.activeThreadId;
+    $('#active-thread-turns').textContent =
+      state.activeThreadTurns > 0 ? `(${state.activeThreadTurns} prior turn${state.activeThreadTurns > 1 ? 's' : ''} in MongoDB)` : '(new thread)';
+  } else {
+    banner.classList.add('hidden');
+  }
+}
+
+function switchView(viewName) {
+  $$('.nav-tab').forEach((t) => t.classList.toggle('active', t.dataset.view === viewName));
+  $$('.view').forEach((v) => v.classList.toggle('active', v.id === `view-${viewName}`));
+  if (viewName === 'history') loadHistory();
+  if (viewName === 'data') loadDataTab();
+}
+
+function switchSubtab(name) {
+  $$('.panel-tab').forEach((t) => t.classList.toggle('active', t.dataset.subtab === name));
+  $$('.subview').forEach((v) => v.classList.toggle('active', v.id === `subview-${name}`));
+}
+
+function appendTraceEvent(ev) {
+  const list = $('#trace-list');
+  const empty = list.querySelector('.empty-trace');
+  if (empty) empty.remove();
+
+  const item = document.createElement('div');
+  const nodeClass = ev.node ? `node-${ev.node}` : '';
+  const typeClass = `type-${ev.type}`;
+  item.className = `trace-item ${nodeClass} ${typeClass}`;
+  const timeStr = (ev.timestamp || '').slice(11, 19);
+  const dur = ev.duration_ms != null ? ` · ${Math.round(ev.duration_ms)}ms` : '';
+  item.innerHTML = `
+    <div class="trace-head">
+      <span class="trace-tag">${ev.type === 'checkpoint' ? '💾 MONGO CKPT' : (ev.node || 'system')} · ${ev.type}</span>
+      <span class="trace-time">${timeStr}${dur}</span>
+    </div>
+    <div class="trace-msg">${escapeHtml(ev.message || '')}</div>
+  `;
+  list.appendChild(item);
+  list.scrollTop = list.scrollHeight;
+  $('#trace-count').textContent = `${state.events.length} event${state.events.length === 1 ? '' : 's'}`;
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderSharedStateJson() {
+  const src = state.stateSlice === 'all' ? state.sharedState : (state.sharedState?.[state.stateSlice] ?? null);
+  $('#shared-state-json').textContent = JSON.stringify(src, null, 2);
+}
+
+function renderAllSubtabs() {
+  const respContainer = $('#subview-response');
+  respContainer.innerHTML = renderResponseView(state.sharedState);
+  respContainer.querySelectorAll('.followup-chip').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $('#query-input').value = btn.dataset.followup;
+      runWorkflow(btn.dataset.followup);
+    });
+  });
+
+  $('#subview-plan').innerHTML = renderPlanView(state.sharedState);
+  $('#subview-metrics').innerHTML = renderMetricsTableView(state.sharedState);
+  $('#subview-checkpoints').innerHTML = renderCheckpointsView(state.checkpoints, state.currentWorkflowId || state.activeThreadId || '');
+  $('#ckpt-count').textContent = String(state.checkpoints.length);
+  renderSharedStateJson();
+}
+
+function inspectNode(nodeId) {
+  const panel = $('#node-inspector');
+  const title = $('#inspector-title');
+  const box = $('#inspector-json');
+  const map = {
+    input: { user_query: state.sharedState.user_query, thread_id: state.sharedState.thread_id, prior_memory: state.sharedState.prior_memory },
+    planner: { plan_attempts: state.sharedState.plan_attempts, plan: state.sharedState.plan },
+    validator: state.sharedState.plan_validation,
+    sales_research: state.sharedState.agent_outputs?.sales_research || state.sharedState.sales_data?.summary,
+    inventory_research: state.sharedState.agent_outputs?.inventory_research || state.sharedState.inventory_data?.summary,
+    analysis: state.sharedState.analysis_results?.portfolio_kpis,
+    decision: { summary: state.sharedState.decision_summary, decisions: state.sharedState.decisions },
+    response: { headline: state.sharedState.final_response?.headline, kpis: state.sharedState.final_response?.kpis },
+  };
+  title.textContent = `Node Inspector — ${nodeId}`;
+  box.textContent = JSON.stringify(map[nodeId] ?? { status: 'No state recorded yet for this node.' }, null, 2);
+  panel.classList.remove('hidden');
+}
+
+function handleStreamEvent(type, ev) {
+  state.events.push(ev);
+  appendTraceEvent(ev);
+
+  if (type === 'workflow_started') {
+    state.currentWorkflowId = ev.data?.workflow_id || null;
+    state.activeThreadId = ev.data?.thread_id || state.activeThreadId;
+    state.sharedState = {
+      workflow_id: state.currentWorkflowId,
+      thread_id: state.activeThreadId,
+      user_query: state.lastQuery,
+      llm_mode: ev.data?.llm_mode,
+      status: 'running',
+    };
+    dag.setNodeState('input', { status: 'completed', duration_ms: 1 });
+    $('#workflow-meta-inline').textContent = `${state.currentWorkflowId} · thread ${state.activeThreadId}`;
+    renderSharedStateJson();
+  } else if (type === 'node_start' && ev.node) {
+    dag.setNodeState(ev.node, { status: 'running' });
+  } else if (type === 'tool_call' && ev.node) {
+    dag.incrementToolCount(ev.node);
+  } else if (type === 'node_end' && ev.node) {
+    dag.setNodeState(ev.node, {
+      status: ev.status === 'retrying' ? 'retrying' : 'completed',
+      duration_ms: ev.duration_ms,
+    });
+    if (ev.node === 'planner' && ev.data?.plan) {
+      state.sharedState.plan = ev.data.plan;
+      state.sharedState.plan_attempts = ev.data.attempt || 1;
+      $('#subview-plan').innerHTML = renderPlanView(state.sharedState);
+    }
+    if (ev.node === 'validator' && ev.data?.validation) {
+      state.sharedState.plan_validation = ev.data.validation;
+      for (const skipped of ev.data.skipped_agents || []) {
+        dag.setNodeState(skipped, { status: 'skipped' });
+      }
+      $('#subview-plan').innerHTML = renderPlanView(state.sharedState);
+    }
+    renderSharedStateJson();
+  } else if (type === 'checkpoint') {
+    const step = ev.data?.step || state.checkpoints.length + 1;
+    $('#ckpt-count').textContent = String(step);
+  } else if (type === 'workflow_completed') {
+    state.sharedState = ev.data?.state_snapshot || state.sharedState;
+    state.checkpoints = ev.data?.checkpoints || [];
+    state.activeThreadTurns += 1;
+    setRunBadge('completed', 'Completed');
+    $('#workflow-meta-inline').textContent =
+      `${state.currentWorkflowId} · ${Math.round(ev.duration_ms || 0)}ms · ${state.checkpoints.length} ckpts saved`;
+    updateThreadBanner();
+    renderAllSubtabs();
+    refreshHistoryCount();
+    toast(`Workflow completed in ${Math.round(ev.duration_ms || 0)}ms & persisted to MongoDB`, 'ok');
+  } else if (type === 'workflow_failed') {
+    setRunBadge('failed', 'Failed');
+    toast(`Workflow failed: ${ev.data?.error || 'unknown error'}`, 'err');
+  }
+}
+
+async function runWorkflow(queryText) {
+  const query = (queryText ?? $('#query-input').value).trim();
+  if (!query || state.isRunning) return;
+
+  state.isRunning = true;
+  state.events = [];
+  state.checkpoints = [];
+  state.lastQuery = query;
+  $('#query-input').value = '';
+  $('#run-btn').disabled = true;
+  $('#run-btn').querySelector('span').textContent = 'Running…';
+  $('#trace-list').innerHTML = '';
+  $('#trace-count').textContent = '0 events';
+  $('#ckpt-count').textContent = '0';
+  $('#node-inspector').classList.add('hidden');
+  setRunBadge('running', 'Orchestrating…');
+  dag.reset();
+  dag.setNodeState('input', { status: 'running' });
+  switchSubtab('response');
+
+  try {
+    await streamWorkflow({
+      query,
+      threadId: state.activeThreadId,
+      onEvent: handleStreamEvent,
+    });
+  } catch (err) {
+    setRunBadge('failed', 'Error');
+    toast(err.message || 'Streaming error', 'err');
+  } finally {
+    state.isRunning = false;
+    $('#run-btn').disabled = false;
+    $('#run-btn').querySelector('span').textContent = 'Run';
+  }
+}
+
+async function loadStatus() {
+  try {
+    const h = await fetchHealth();
+    const dbPill = $('#db-status-pill');
+    const dbText = $('#db-status-text');
+    if (h.db.mode === 'mongodb' && h.db.connected) {
+      dbPill.className = 'status-pill ok';
+      dbText.textContent = `MongoDB · ${h.db.database}`;
+    } else if (h.db.mode === 'mongomock') {
+      dbPill.className = 'status-pill warn';
+      dbText.textContent = 'MongoDB (in-memory mock)';
+      dbPill.title = 'Live mongod unreachable — running in-memory mongomock fallback. Start MongoDB for disk persistence.';
+    } else {
+      dbPill.className = 'status-pill err';
+      dbText.textContent = 'DB Disconnected';
+    }
+
+    const llmPill = $('#llm-status-pill');
+    llmPill.className = h.llm.provider === 'local' ? 'status-pill warn' : 'status-pill ok';
+    $('#llm-status-text').textContent = `LLM: ${h.llm.label}`;
+  } catch {
+    $('#db-status-pill').className = 'status-pill err';
+    $('#db-status-text').textContent = 'API Offline';
+  }
+}
+
+async function refreshHistoryCount() {
+  try {
+    const res = await fetchWorkflows(100);
+    $('#history-count').textContent = String(res.count);
+  } catch { /* ignore */ }
+}
+
+async function loadHistory() {
+  const container = $('#history-container');
+  try {
+    const res = await fetchWorkflows(100);
+    $('#history-count').textContent = String(res.count);
+    container.innerHTML = renderHistoryTable(res.items || []);
+
+    container.querySelectorAll('button[data-action="open"]').forEach((b) => {
+      b.addEventListener('click', () => loadSavedWorkflow(b.dataset.wf));
+    });
+    container.querySelectorAll('button[data-action="continue"]').forEach((b) => {
+      b.addEventListener('click', () => {
+        state.activeThreadId = b.dataset.thread;
+        state.activeThreadTurns = 1;
+        updateThreadBanner();
+        switchView('orchestrator');
+        $('#query-input').focus();
+        toast(`Attached to thread ${state.activeThreadId}`, 'info');
+      });
+    });
+    container.querySelectorAll('button[data-action="delete"]').forEach((b) => {
+      b.addEventListener('click', async () => {
+        await deleteWorkflow(b.dataset.wf);
+        toast(`Deleted ${b.dataset.wf} from MongoDB`, 'ok');
+        loadHistory();
+      });
+    });
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+async function loadSavedWorkflow(workflowId) {
+  try {
+    const detail = await fetchWorkflowDetail(workflowId);
+    state.currentWorkflowId = detail.workflow_id;
+    state.activeThreadId = detail.thread_id;
+    state.sharedState = detail.state_snapshot || {};
+    state.checkpoints = detail.checkpoints || [];
+    state.events = detail.events || [];
+
+    $('#query-input').value = detail.user_query || '';
+    $('#trace-list').innerHTML = '';
+    for (const ev of state.events) appendTraceEvent(ev);
+
+    dag.reset();
+    dag.setNodeState('input', { status: 'completed' });
+    for (const n of detail.active_agents || []) {
+      const tr = (state.sharedState.trace || []).find((t) => t.node === n);
+      dag.setNodeState(n, { status: 'completed', duration_ms: tr?.duration_ms ?? null });
+    }
+    for (const n of detail.skipped_agents || []) dag.setNodeState(n, { status: 'skipped' });
+    const toolCounts = {};
+    for (const tc of state.sharedState.tool_calls || []) toolCounts[tc.agent] = (toolCounts[tc.agent] || 0) + 1;
+    for (const [k, v] of Object.entries(toolCounts)) dag.setNodeState(k, { tool_count: v });
+
+    setRunBadge(detail.status || 'completed', detail.status || 'Loaded');
+    $('#workflow-meta-inline').textContent =
+      `Loaded ${detail.workflow_id} · ${Math.round(detail.duration_ms || 0)}ms · ${state.checkpoints.length} ckpts`;
+    updateThreadBanner();
+    renderAllSubtabs();
+    switchView('orchestrator');
+    switchSubtab('response');
+    toast(`Loaded persisted workflow ${workflowId}`, 'ok');
+  } catch (err) {
+    toast(err.message, 'err');
+  }
+}
+
+async function loadDataTab() {
+  try {
+    const ov = await fetchDataOverview();
+    $('#data-kpi-strip').innerHTML = `
+      <div class="kpi-card tone-blue"><div class="kpi-label">6-Month Revenue</div><div class="kpi-value">₹${Math.round(ov.total_6m_revenue_usd).toLocaleString('en-IN')}</div><div class="kpi-sub">${ov.sales_transaction_count.toLocaleString('en-IN')} sales transactions</div></div>
+      <div class="kpi-card tone-indigo"><div class="kpi-label">Inventory Value</div><div class="kpi-value">₹${Math.round(ov.total_inventory_value_usd).toLocaleString('en-IN')}</div><div class="kpi-sub">${ov.total_on_hand_units.toLocaleString('en-IN')} units across ${ov.sku_count} SKUs</div></div>
+      <div class="kpi-card tone-red"><div class="kpi-label">Low Stock Alerts</div><div class="kpi-value">${ov.low_stock_count}</div><div class="kpi-sub">SKUs at or below reorder point</div></div>
+      <div class="kpi-card tone-green"><div class="kpi-label">Network</div><div class="kpi-value">${ov.warehouse_count} / ${ov.supplier_count}</div><div class="kpi-sub">Warehouses / Suppliers</div></div>
+    `;
+  } catch { /* ignore */ }
+  await loadCollectionPage();
+}
+
+async function loadCollectionPage() {
+  const col = state.dataCollection;
+  const res = await fetchCollection(col, {
+    search: state.dataSearch,
+    limit: state.dataLimit,
+    skip: state.dataPage * state.dataLimit,
+  });
+  $('#data-table-container').innerHTML = renderCollectionTable(col, res.items || []);
+  const totalPages = Math.max(1, Math.ceil((res.total || 0) / state.dataLimit));
+  $('#data-pagination').innerHTML = `
+    <span>Showing ${(res.items || []).length} of ${res.total || 0} document(s) in <code>${col}</code></span>
+    <div style="display:flex;gap:6px;align-items:center">
+      <button class="btn btn-ghost btn-sm" id="prev-page-btn" ${state.dataPage === 0 ? 'disabled' : ''}>Prev</button>
+      <span>Page ${state.dataPage + 1} / ${totalPages}</span>
+      <button class="btn btn-ghost btn-sm" id="next-page-btn" ${state.dataPage + 1 >= totalPages ? 'disabled' : ''}>Next</button>
+    </div>
+  `;
+  $('#prev-page-btn')?.addEventListener('click', () => { state.dataPage = Math.max(0, state.dataPage - 1); loadCollectionPage(); });
+  $('#next-page-btn')?.addEventListener('click', () => { state.dataPage += 1; loadCollectionPage(); });
+}
+
+function toggleTheme() {
+  const current = document.documentElement.getAttribute('data-theme') || 'light';
+  const next = current === 'light' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  localStorage.setItem('antiengine_theme', next);
+}
+
+function bindEvents() {
+  $('#theme-toggle-btn')?.addEventListener('click', toggleTheme);
+  $('#toggle-rail-btn')?.addEventListener('click', toggleRail);
+  $('#collapse-rail-btn')?.addEventListener('click', () => setRailCollapsed(true));
+  $$('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchView(btn.dataset.view)));
+  $$('.panel-tab').forEach((btn) => btn.addEventListener('click', () => switchSubtab(btn.dataset.subtab)));
+
+  $('#run-btn').addEventListener('click', () => runWorkflow());
+  $('#query-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      runWorkflow();
+    }
+  });
+
+  $$('#preset-chips .chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      $('#query-input').value = chip.dataset.prompt;
+      runWorkflow(chip.dataset.prompt);
+    });
+  });
+
+  $('#new-thread-btn').addEventListener('click', () => {
+    state.activeThreadId = null;
+    state.activeThreadTurns = 0;
+    state.currentWorkflowId = null;
+    state.sharedState = {};
+    state.checkpoints = [];
+    state.events = [];
+    updateThreadBanner();
+    dag.reset();
+    setRunBadge('idle', 'Idle');
+    $('#workflow-meta-inline').textContent = '';
+    $('#trace-list').innerHTML = '<div class="empty-trace">Fresh thread ready. Enter a query to start.</div>';
+    $('#trace-count').textContent = '0 events';
+    $('#ckpt-count').textContent = '0';
+    $('#query-input').value = '';
+    $('#subview-response').innerHTML = '<div class="empty-state"><h3>New Thread Ready</h3><p>Submit a prompt to start a brand-new persistent workflow in MongoDB.</p></div>';
+    renderSharedStateJson();
+    switchView('orchestrator');
+    toast('Started a fresh thread', 'info');
+  });
+
+  $('#detach-thread-btn').addEventListener('click', () => {
+    state.activeThreadId = null;
+    state.activeThreadTurns = 0;
+    updateThreadBanner();
+  });
+
+  $('#close-inspector-btn').addEventListener('click', () => $('#node-inspector').classList.add('hidden'));
+
+  $$('#state-filters .filter-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      $$('#state-filters .filter-pill').forEach((p) => p.classList.remove('active'));
+      pill.classList.add('active');
+      state.stateSlice = pill.dataset.slice;
+      renderSharedStateJson();
+    });
+  });
+
+  $('#copy-state-btn').addEventListener('click', async () => {
+    await navigator.clipboard.writeText($('#shared-state-json').textContent);
+    toast('Copied shared state JSON to clipboard', 'ok');
+  });
+
+  $('#refresh-history-btn').addEventListener('click', loadHistory);
+
+  $$('#collection-tabs .filter-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      $$('#collection-tabs .filter-pill').forEach((p) => p.classList.remove('active'));
+      pill.classList.add('active');
+      state.dataCollection = pill.dataset.col;
+      state.dataPage = 0;
+      loadCollectionPage();
+    });
+  });
+
+  let searchTimer;
+  $('#data-search-input').addEventListener('input', (e) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      state.dataSearch = e.target.value;
+      state.dataPage = 0;
+      loadCollectionPage();
+    }, 240);
+  });
+
+  $('#reseed-btn').addEventListener('click', async () => {
+    const res = await reseedDatabase();
+    toast(`Re-seeded ${res.summary.sales_transactions} sales & ${res.summary.inventory} SKUs`, 'ok');
+    loadDataTab();
+  });
+}
+
+function init() {
+  dag = new WorkflowDAG($('#dag-container'), inspectNode);
+  const savedRail = localStorage.getItem('antiengine_rail_collapsed');
+  // Default to collapsed for a cleaner workspace unless the user previously expanded it
+  setRailCollapsed(savedRail !== '0');
+  bindEvents();
+  loadStatus();
+  refreshHistoryCount();
+}
+
+init();
