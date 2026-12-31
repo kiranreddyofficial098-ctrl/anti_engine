@@ -16,12 +16,14 @@ def create_workflow_record(
     thread_id: str,
     user_query: str,
     llm_mode: str,
+    workspace_id: str = "retail-demo",
 ) -> dict[str, Any]:
     db = get_db()
     now = utc_now_iso()
     doc = {
         "workflow_id": workflow_id,
         "thread_id": thread_id,
+        "workspace_id": workspace_id,
         "user_query": user_query,
         "llm_mode": llm_mode,
         "status": "running",
@@ -51,6 +53,7 @@ def finalize_workflow_record(
     duration_ms: float,
     status: str = "completed",
     error: str | None = None,
+    workspace_id: str = "retail-demo",
 ) -> dict[str, Any]:
     db = get_db()
     now = utc_now_iso()
@@ -109,6 +112,7 @@ def finalize_workflow_record(
     if status == "completed":
         memory_doc = {
             "thread_id": thread_id,
+            "workspace_id": workspace_id,
             "workflow_id": workflow_id,
             "user_query": user_query,
             "intent": (final_state.get("plan") or {}).get("intent", "general"),
@@ -122,19 +126,34 @@ def finalize_workflow_record(
     return _json_safe(db.workflows.find_one({"workflow_id": workflow_id}, {"_id": 0}) or {})
 
 
-def recall_thread_memory(thread_id: str, limit: int = 5) -> list[dict[str, Any]]:
+def recall_thread_memory(
+    thread_id: str,
+    limit: int = 5,
+    workspace_id: str | None = None,
+) -> list[dict[str, Any]]:
     db = get_db()
+    query: dict[str, Any] = {"thread_id": thread_id}
+    if workspace_id:
+        query["workspace_id"] = workspace_id
     docs = list(
-        db.conversation_memory.find({"thread_id": thread_id}, {"_id": 0})
+        db.conversation_memory.find(query, {"_id": 0})
         .sort("timestamp", DESCENDING)
         .limit(limit)
     )
     return list(reversed(docs))
 
 
-def list_workflows(limit: int = 50, thread_id: str | None = None) -> list[dict[str, Any]]:
+def list_workflows(
+    limit: int = 50,
+    thread_id: str | None = None,
+    workspace_id: str | None = None,
+) -> list[dict[str, Any]]:
     db = get_db()
-    query = {"thread_id": thread_id} if thread_id else {}
+    query: dict[str, Any] = {}
+    if thread_id:
+        query["thread_id"] = thread_id
+    if workspace_id:
+        query["workspace_id"] = workspace_id
     docs = list(
         db.workflows.find(query, {"_id": 0, "state_snapshot": 0})
         .sort("created_at", DESCENDING)

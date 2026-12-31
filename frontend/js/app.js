@@ -3,14 +3,19 @@
  */
 
 import {
+  createWorkspace,
   deleteWorkflow,
+  deleteWorkspace,
   fetchCollection,
   fetchDataOverview,
+  fetchDatasetRows,
   fetchHealth,
   fetchWorkflowDetail,
   fetchWorkflows,
+  fetchWorkspaces,
   reseedDatabase,
   streamWorkflow,
+  uploadDataset,
 } from './api.js';
 import { WorkflowDAG } from './dag.js';
 import {
@@ -24,6 +29,8 @@ import {
 
 const state = {
   isRunning: false,
+  activeWorkspaceId: localStorage.getItem('antiengine_workspace_id') || 'retail-demo',
+  workspaces: [],
   activeThreadId: null,
   activeThreadTurns: 0,
   currentWorkflowId: null,
@@ -33,6 +40,7 @@ const state = {
   events: [],
   stateSlice: 'all',
   dataCollection: 'inventory',
+  activeDatasetId: null,
   dataPage: 0,
   dataLimit: 25,
   dataSearch: '',
@@ -230,6 +238,67 @@ function handleStreamEvent(type, ev) {
   }
 }
 
+function getActiveWorkspace() {
+  return state.workspaces.find((w) => w.workspace_id === state.activeWorkspaceId) || state.workspaces[0] || null;
+}
+
+function renderWorkspaceChips(ws) {
+  const container = $('#preset-chips');
+  if (!container || !ws) return;
+  const chips = ws.prompt_chips || [];
+  container.innerHTML = chips.map((c) => (
+    `<button class="chip" data-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
+  )).join('');
+  container.querySelectorAll('.chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      $('#query-input').value = chip.dataset.prompt;
+      runWorkflow(chip.dataset.prompt);
+    });
+  });
+}
+
+function applyActiveWorkspaceUI() {
+  const ws = getActiveWorkspace();
+  if (!ws) return;
+  state.activeWorkspaceId = ws.workspace_id;
+  localStorage.setItem('antiengine_workspace_id', ws.workspace_id);
+  const sub = $('#brand-sub');
+  if (sub) sub.textContent = ws.domain === 'retail_demo' ? 'Retail Demo Workspace' : 'Custom Workspace';
+  const hint = $('#upload-target-hint');
+  if (hint) hint.textContent = ws.domain === 'retail_demo' ? 'select/create a custom workspace first' : `→ ${ws.name}`;
+  const reseedBtn = $('#reseed-btn');
+  if (reseedBtn) reseedBtn.style.display = ws.domain === 'retail_demo' ? '' : 'none';
+  const delWsBtn = $('#delete-ws-btn');
+  if (delWsBtn) delWsBtn.classList.toggle('hidden', !!ws.is_builtin || ws.workspace_id === 'retail-demo');
+  const input = $('#query-input');
+  if (input) {
+    input.placeholder = ws.domain === 'retail_demo'
+      ? 'Ask about stockouts, reorders, revenue trends, margins, or warehouses…'
+      : `Ask anything about ${ws.name} datasets…`;
+  }
+  renderWorkspaceChips(ws);
+}
+
+async function loadWorkspaces(preferredId = null) {
+  try {
+    const res = await fetchWorkspaces();
+    state.workspaces = res.items || [];
+    const targetId = preferredId || state.activeWorkspaceId;
+    if (!state.workspaces.some((w) => w.workspace_id === targetId)) {
+      state.activeWorkspaceId = res.default_workspace_id || 'retail-demo';
+    } else {
+      state.activeWorkspaceId = targetId;
+    }
+    const sel = $('#workspace-select');
+    if (sel) {
+      sel.innerHTML = state.workspaces.map((w) => (
+        `<option value="${escapeHtml(w.workspace_id)}" ${w.workspace_id === state.activeWorkspaceId ? 'selected' : ''}>${escapeHtml(w.name)}</option>`
+      )).join('');
+    }
+    applyActiveWorkspaceUI();
+  } catch { /* ignore */ }
+}
+
 async function runWorkflow(queryText) {
   const query = (queryText ?? $('#query-input').value).trim();
   if (!query || state.isRunning) return;
@@ -254,6 +323,7 @@ async function runWorkflow(queryText) {
     await streamWorkflow({
       query,
       threadId: state.activeThreadId,
+      workspaceId: state.activeWorkspaceId,
       onEvent: handleStreamEvent,
     });
   } catch (err) {
@@ -294,7 +364,7 @@ async function loadStatus() {
 
 async function refreshHistoryCount() {
   try {
-    const res = await fetchWorkflows(100);
+    const res = await fetchWorkflows(100, state.activeWorkspaceId);
     $('#history-count').textContent = String(res.count);
   } catch { /* ignore */ }
 }
@@ -302,7 +372,7 @@ async function refreshHistoryCount() {
 async function loadHistory() {
   const container = $('#history-container');
   try {
-    const res = await fetchWorkflows(100);
+    const res = await fetchWorkflows(100, state.activeWorkspaceId);
     $('#history-count').textContent = String(res.count);
     container.innerHTML = renderHistoryTable(res.items || []);
 
@@ -369,6 +439,70 @@ async function loadSavedWorkflow(workflowId) {
 }
 
 async function loadDataTab() {
+  const ws = getActiveWorkspace();
+  const tabsEl = $('#collection-tabs');
+  if (ws && ws.domain === 'custom_dataset') {
+    const datasets = ws.datasets || [];
+    $('#data-view-title').textContent = `${ws.name} — Custom Datasets`;
+    $('#data-view-sub').textContent = 'Uploaded CSV/JSON datasets with automatic schema inference.';
+    $('#data-kpi-strip').innerHTML = `
+      <div class="kpi-card tone-indigo"><div class="kpi-label">Datasets</div><div class="kpi-value">${datasets.length}</div><div class="kpi-sub">Uploaded to workspace</div></div>
+      <div class="kpi-card tone-blue"><div class="kpi-label">Total Rows</div><div class="kpi-value">${datasets.reduce((a, d) => a + (d.row_count || 0), 0).toLocaleString('en-US')}</div><div class="kpi-sub">Queryable by generic agents</div></div>
+      <div class="kpi-card tone-green"><div class="kpi-label">Currency</div><div class="kpi-value">${escapeHtml(ws.currency_symbol || '$')} ${escapeHtml(ws.currency_code || 'USD')}</div><div class="kpi-sub">Configured for workspace</div></div>
+    `;
+    if (!datasets.length) {
+      tabsEl.innerHTML = '';
+      $('#data-table-container').innerHTML = '<div class="empty-state compact"><h3>No datasets uploaded yet</h3><p>Click <strong>↑ Upload CSV / JSON</strong> above to add your data and start asking questions.</p></div>';
+      $('#data-pagination').innerHTML = '';
+      return;
+    }
+    if (!state.activeDatasetId || !datasets.some((d) => d.dataset_id === state.activeDatasetId)) {
+      state.activeDatasetId = datasets[datasets.length - 1].dataset_id;
+    }
+    tabsEl.innerHTML = datasets.map((d) => (
+      `<button class="filter-pill ${d.dataset_id === state.activeDatasetId ? 'active' : ''}" data-ds="${escapeHtml(d.dataset_id)}">${escapeHtml(d.name)} (${d.row_count})</button>`
+    )).join('');
+    tabsEl.querySelectorAll('.filter-pill').forEach((pill) => {
+      pill.addEventListener('click', () => {
+        state.activeDatasetId = pill.dataset.ds;
+        state.dataPage = 0;
+        loadDataTab();
+      });
+    });
+    const res = await fetchDatasetRows(ws.workspace_id, state.activeDatasetId, {
+      search: state.dataSearch,
+      limit: state.dataLimit,
+      skip: state.dataPage * state.dataLimit,
+    });
+    $('#data-table-container').innerHTML = renderCollectionTable('custom', res.items || []);
+    const totalPages = Math.max(1, Math.ceil((res.total || 0) / state.dataLimit));
+    $('#data-pagination').innerHTML = `
+      <span>Showing ${(res.items || []).length} of ${res.total || 0} row(s)</span>
+      <div style="display:flex;gap:6px;align-items:center">
+        <button class="btn btn-ghost btn-sm" id="prev-page-btn" ${state.dataPage === 0 ? 'disabled' : ''}>Prev</button>
+        <span>Page ${state.dataPage + 1} / ${totalPages}</span>
+        <button class="btn btn-ghost btn-sm" id="next-page-btn" ${state.dataPage + 1 >= totalPages ? 'disabled' : ''}>Next</button>
+      </div>
+    `;
+    $('#prev-page-btn')?.addEventListener('click', () => { state.dataPage = Math.max(0, state.dataPage - 1); loadDataTab(); });
+    $('#next-page-btn')?.addEventListener('click', () => { state.dataPage += 1; loadDataTab(); });
+    return;
+  }
+
+  $('#data-view-title').textContent = 'NovaGrid Retail India (Demo) — Data Explorer';
+  $('#data-view-sub').textContent = 'Built-in demo collections. Create a custom workspace above to upload your own CSV or JSON.';
+  const demoCols = ['inventory', 'sales_transactions', 'suppliers', 'warehouses'];
+  tabsEl.innerHTML = demoCols.map((c) => (
+    `<button class="filter-pill ${state.dataCollection === c ? 'active' : ''}" data-col="${c}">${c}</button>`
+  )).join('');
+  tabsEl.querySelectorAll('.filter-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      state.dataCollection = pill.dataset.col;
+      state.dataPage = 0;
+      loadDataTab();
+    });
+  });
+
   try {
     const ov = await fetchDataOverview();
     $('#data-kpi-strip').innerHTML = `
@@ -413,6 +547,85 @@ function bindEvents() {
   $('#theme-toggle-btn')?.addEventListener('click', toggleTheme);
   $('#toggle-rail-btn')?.addEventListener('click', toggleRail);
   $('#collapse-rail-btn')?.addEventListener('click', () => setRailCollapsed(true));
+  $('#workspace-select')?.addEventListener('change', (e) => {
+    state.activeWorkspaceId = e.target.value;
+    state.activeThreadId = null;
+    state.activeThreadTurns = 0;
+    state.activeDatasetId = null;
+    state.dataPage = 0;
+    updateThreadBanner();
+    applyActiveWorkspaceUI();
+    refreshHistoryCount();
+    if ($('#view-history').classList.contains('active')) loadHistory();
+    if ($('#view-data').classList.contains('active')) loadDataTab();
+    toast(`Switched to workspace: ${getActiveWorkspace()?.name || state.activeWorkspaceId}`, 'info');
+  });
+
+  $('#ws-create-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('#new-ws-name').value.trim();
+    const [currency_symbol, currency_code, locale] = ($('#new-ws-currency').value || '₹|INR|en-IN').split('|');
+    if (!name) return;
+    try {
+      const ws = await createWorkspace({ name, currency_symbol, currency_code, locale });
+      $('#new-ws-name').value = '';
+      await loadWorkspaces(ws.workspace_id);
+      state.activeDatasetId = null;
+      await loadDataTab();
+      toast(`Created workspace '${ws.name}'`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
+  $('#delete-ws-btn')?.addEventListener('click', async () => {
+    const ws = getActiveWorkspace();
+    if (!ws || ws.is_builtin || ws.workspace_id === 'retail-demo') return;
+    if (!confirm(`Delete workspace "${ws.name}" and all of its uploaded datasets & history?`)) return;
+    try {
+      await deleteWorkspace(ws.workspace_id);
+      state.activeWorkspaceId = 'retail-demo';
+      state.activeThreadId = null;
+      state.activeThreadTurns = 0;
+      state.activeDatasetId = null;
+      state.dataPage = 0;
+      await loadWorkspaces('retail-demo');
+      updateThreadBanner();
+      refreshHistoryCount();
+      if ($('#view-history').classList.contains('active')) loadHistory();
+      await loadDataTab();
+      toast(`Deleted workspace '${ws.name}'`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
+  $('#upload-dataset-btn')?.addEventListener('click', () => {
+    const ws = getActiveWorkspace();
+    if (!ws || ws.domain === 'retail_demo') {
+      toast('Create or select a custom workspace first, then upload your CSV/JSON file.', 'info');
+      $('#new-ws-name')?.focus();
+      return;
+    }
+    $('#dataset-file-input')?.click();
+  });
+
+  $('#dataset-file-input')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const res = await uploadDataset(state.activeWorkspaceId, file);
+      e.target.value = '';
+      await loadWorkspaces(state.activeWorkspaceId);
+      state.activeDatasetId = res.dataset?.dataset_id || null;
+      state.dataPage = 0;
+      await loadDataTab();
+      toast(`Uploaded '${res.dataset.name}' (${res.dataset.row_count} rows) — ready to query!`, 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
   $$('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchView(btn.dataset.view)));
   $$('.panel-tab').forEach((btn) => btn.addEventListener('click', () => switchSubtab(btn.dataset.subtab)));
 
@@ -503,12 +716,13 @@ function bindEvents() {
   });
 }
 
-function init() {
+async function init() {
   dag = new WorkflowDAG($('#dag-container'), inspectNode);
   const savedRail = localStorage.getItem('antiengine_rail_collapsed');
   // Default to collapsed for a cleaner workspace unless the user previously expanded it
   setRailCollapsed(savedRail !== '0');
   bindEvents();
+  await loadWorkspaces();
   loadStatus();
   refreshHistoryCount();
 }

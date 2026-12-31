@@ -136,6 +136,84 @@ function renderLeaderboardCard(title, items = [], mode = 'revenue', sortDirectio
   `;
 }
 
+function renderGenericLeaderboardCard(title, items = [], currencySymbol = '', sortDirection = 'desc') {
+  if (!items.length) return '';
+  const dirText = sortDirection === 'asc' ? 'lowest first' : 'highest first';
+  const fmtVal = (v) => currencySymbol
+    ? `${currencySymbol}${Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}`
+    : Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  return `
+    <div class="cat-card">
+      <div class="cat-card-head">
+        <h4 class="cat-name">${esc(title)}</h4>
+        <span class="meta-inline">${dirText}</span>
+      </div>
+      <div class="cat-product-list">
+        ${items.map((p) => `
+          <div class="ranked-row">
+            <div class="ranked-top">
+              <div class="ranked-title">
+                <span class="rank-pill">#${p.rank}</span>
+                <strong>${esc(p.label)}</strong>
+              </div>
+              <div class="ranked-value mono">${fmtVal(p.value)}</div>
+            </div>
+            <div class="inline-bar-track">
+              <div class="inline-bar-fill ${sortDirection === 'asc' ? 'alt' : ''}" style="width:${Math.max(6, p.bar_pct || 0)}%"></div>
+            </div>
+            <div class="ranked-sub">
+              <span>${p.count || 0} row(s)</span>
+              <span>${p.share_pct ?? 0}% share</span>
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    </div>
+  `;
+}
+
+function renderGenericBlocks(blocks = []) {
+  return blocks.map((b) => {
+    if (b.type === 'dual_leaderboard') {
+      return `
+        <div class="category-cards-grid two-col">
+          ${renderGenericLeaderboardCard(b.left_title || 'Top', b.left_items || [], b.currency_symbol || '', 'desc')}
+          ${renderGenericLeaderboardCard(b.right_title || 'Bottom', b.right_items || [], b.currency_symbol || '', 'asc')}
+        </div>
+      `;
+    }
+    if (b.type === 'leaderboard') {
+      return `
+        <div class="category-cards-grid">
+          ${renderGenericLeaderboardCard(b.title || 'Ranking', b.items || [], b.currency_symbol || '', b.sort_direction || 'desc')}
+        </div>
+      `;
+    }
+    if (b.type === 'anomalies' && (b.items || []).length) {
+      return `
+        <div class="card" style="margin-bottom:12px">
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Item</th><th>Type</th><th>Severity</th><th>Detail</th></tr></thead>
+              <tbody>
+                ${b.items.map((a) => `
+                  <tr>
+                    <td><strong>${esc(a.name)}</strong></td>
+                    <td class="mono">${esc(a.type)}</td>
+                    <td><span class="priority-badge priority-${esc(a.severity)}">${esc(a.severity)}</span></td>
+                    <td class="mono">${esc(a.metric)}</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+    return '';
+  }).join('');
+}
+
 export function renderResponseView(stateSnapshot) {
   const resp = stateSnapshot?.final_response;
   if (!resp) {
@@ -161,13 +239,13 @@ export function renderResponseView(stateSnapshot) {
     `
     : '';
 
+  const headerMeta = mode === 'generic_blocks'
+    ? `<span>${esc(resp.dataset_name || 'Custom Dataset')}</span><span>·</span><span>${(resp.tool_calls || []).length} tool call(s)</span>`
+    : `<span>Last ${days} days</span><span>·</span><span>${(resp.tool_calls || []).length} DB queries</span>`;
+
   const headerHtml = `
     <div class="answer-hero">
-      <div class="answer-meta">
-        <span>Last ${days} days</span>
-        <span>·</span>
-        <span>${(resp.tool_calls || []).length} DB queries</span>
-      </div>
+      <div class="answer-meta">${headerMeta}</div>
       <h2 class="answer-headline">${esc(resp.headline)}</h2>
       <p class="answer-summary">${esc(resp.executive_summary)}</p>
     </div>
@@ -176,7 +254,9 @@ export function renderResponseView(stateSnapshot) {
   // 2. Focused Main Body depending on what the user asked
   let mainContent = '';
 
-  if (mode === 'top_by_category') {
+  if (mode === 'generic_blocks') {
+    mainContent += renderGenericBlocks(resp.blocks || []);
+  } else if (mode === 'top_by_category') {
     mainContent += renderCategoryCards(resp.top_by_category || [], resp.metric_basis || 'revenue');
   } else if (mode === 'top_products') {
     const sortDir = resp.sort_direction || 'desc';

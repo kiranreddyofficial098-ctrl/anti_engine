@@ -95,9 +95,28 @@ def execute_workflow(
     *,
     thread_id: str | None = None,
     workflow_id: str | None = None,
+    workspace_id: str = "retail-demo",
     bus: WorkflowEventBus | None = None,
 ) -> dict[str, Any]:
-    """Run the complete orchestration workflow end-to-end with live streaming & MongoDB persistence."""
+    """Run the complete orchestration workflow end-to-end with live streaming & MongoDB persistence.
+
+    Routes `retail_demo` workspaces through the compiled retail LangGraph DAG and
+    `custom_dataset` workspaces through the generic schema-driven engine.
+    """
+    from backend.workspaces import DEFAULT_WORKSPACE_ID, get_workspace
+
+    ws = get_workspace(workspace_id or DEFAULT_WORKSPACE_ID)
+    if ws and ws.get("domain") == "custom_dataset":
+        from backend.tools.generic_tools import execute_generic_workflow
+
+        return execute_generic_workflow(
+            workspace=ws,
+            user_query=user_query.strip(),
+            thread_id=thread_id,
+            workflow_id=workflow_id,
+            bus=bus,
+        )
+
     settings = get_settings()
     db = get_db()
     checkpointer = MongoDBCheckpointSaver(db)
@@ -106,9 +125,10 @@ def execute_workflow(
     wf_id = workflow_id or f"wf-{uuid.uuid4().hex[:10]}"
     th_id = thread_id or f"th-{uuid.uuid4().hex[:8]}"
     llm_info = get_llm_status()
+    effective_ws = ws["workspace_id"] if ws else DEFAULT_WORKSPACE_ID
 
-    create_workflow_record(wf_id, th_id, user_query, llm_info["label"])
-    prior_memory = recall_thread_memory(th_id, limit=5)
+    create_workflow_record(wf_id, th_id, user_query, llm_info["label"], workspace_id=effective_ws)
+    prior_memory = recall_thread_memory(th_id, limit=5, workspace_id=effective_ws)
 
     initial_state: OrchestrationState = {
         "workflow_id": wf_id,

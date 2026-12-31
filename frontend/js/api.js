@@ -8,9 +8,72 @@ export async function fetchHealth() {
   return res.json();
 }
 
-export async function fetchWorkflows(limit = 50) {
-  const res = await fetch(`/api/workflows?limit=${limit}`);
+export async function fetchWorkflows(limit = 50, workspaceId = null) {
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (workspaceId) qs.set('workspace_id', workspaceId);
+  const res = await fetch(`/api/workflows?${qs.toString()}`);
   if (!res.ok) throw new Error('Failed to load workflow history');
+  return res.json();
+}
+
+export async function fetchWorkspaces() {
+  const res = await fetch('/api/workspaces');
+  if (!res.ok) throw new Error('Failed to load workspaces');
+  return res.json();
+}
+
+export async function createWorkspace(payload) {
+  const res = await fetch('/api/workspaces', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to create workspace');
+  }
+  return res.json();
+}
+
+export async function deleteWorkspace(workspaceId) {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error('Failed to delete workspace');
+  return res.json();
+}
+
+export async function uploadDataset(workspaceId, file, name = '') {
+  const form = new FormData();
+  form.append('file', file);
+  if (name) form.append('name', name);
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/datasets/upload`, {
+    method: 'POST',
+    body: form,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.detail || 'Failed to upload dataset');
+  }
+  return res.json();
+}
+
+export async function fetchDatasetRows(workspaceId, datasetId, { search = '', limit = 25, skip = 0 } = {}) {
+  const qs = new URLSearchParams({ search, limit: String(limit), skip: String(skip) });
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/datasets/${encodeURIComponent(datasetId)}/rows?${qs.toString()}`);
+  if (!res.ok) throw new Error('Failed to load dataset rows');
+  return res.json();
+}
+
+export async function deleteDataset(workspaceId, datasetId) {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/datasets/${encodeURIComponent(datasetId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Failed to delete dataset');
+  return res.json();
+}
+
+export async function fetchRegistry() {
+  const res = await fetch('/api/registry');
+  if (!res.ok) throw new Error('Failed to load registry');
   return res.json();
 }
 
@@ -52,11 +115,11 @@ export async function reseedDatabase() {
 /**
  * Stream a LangGraph workflow over Server-Sent Events using fetch POST.
  */
-export async function streamWorkflow({ query, threadId = null, onEvent }) {
+export async function streamWorkflow({ query, threadId = null, workspaceId = 'retail-demo', onEvent }) {
   const res = await fetch('/api/workflows/stream', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query, thread_id: threadId }),
+    body: JSON.stringify({ query, thread_id: threadId, workspace_id: workspaceId }),
   });
   if (!res.ok || !res.body) {
     throw new Error(`Stream request failed (${res.status})`);

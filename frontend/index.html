@@ -32,8 +32,11 @@
         </div>
         <div class="brand-copy">
           <span class="brand-title">AntiEngine</span>
-          <span class="brand-sub">NovaGrid Retail India</span>
+          <span class="brand-sub" id="brand-sub">Multi-Agent Orchestrator</span>
         </div>
+        <select class="workspace-select" id="workspace-select" title="Switch active workspace" aria-label="Active workspace">
+          <option value="retail-demo">NovaGrid Retail India (Demo)</option>
+        </select>
       </div>
 
       <nav class="main-nav" role="tablist" aria-label="Workspace views">
@@ -48,7 +51,7 @@
         </button>
         <button class="nav-tab" data-view="data" role="tab">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/></svg>
-          Company Data
+          Data &amp; Workspaces
         </button>
       </nav>
 
@@ -102,8 +105,8 @@
                 <div class="empty-hero-icon">
                   <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
                 </div>
-                <h3>Ask anything about NovaGrid sales &amp; inventory</h3>
-                <p>Type a request in the panel below or pick a quick prompt. Watch each LangGraph agent execute live in the workflow panel on the right.</p>
+                <h3>Ask anything about your workspace data</h3>
+                <p>Switch workspaces in the top bar or upload your own CSV/JSON dataset in <strong>Data &amp; Workspaces</strong> to orchestrate agents on any data.</p>
               </div>
             </div>
 
@@ -238,18 +241,45 @@
       </div>
     </main>
 
-    <!-- VIEW: COMPANY DATA (FULL SCREEN) -->
+    <!-- VIEW: DATA & WORKSPACES (FULL SCREEN) -->
     <main class="view view-fullscreen" id="view-data">
       <div class="fullscreen-head">
         <div>
-          <h1>NovaGrid Retail India Pvt. Ltd. — MongoDB Explorer</h1>
-          <p class="meta-inline">Live collections powering the Sales &amp; Inventory Research Agents (INR ₹)</p>
+          <h1 id="data-view-title">Data &amp; Workspaces</h1>
+          <p class="meta-inline" id="data-view-sub">Create a custom workspace, upload any CSV or JSON dataset, or explore the built-in retail demo.</p>
         </div>
         <div class="data-controls">
-          <input type="text" class="search-input" id="data-search-input" placeholder="Search SKU, product, region…" />
-          <button class="btn btn-ghost btn-sm" id="reseed-btn">Re-seed Data</button>
+          <input type="text" class="search-input" id="data-search-input" placeholder="Search records…" />
+          <button class="btn btn-ghost btn-sm" id="reseed-btn">Re-seed Demo</button>
         </div>
       </div>
+
+      <!-- Generic Workspace Creation & CSV/JSON Upload Strip -->
+      <div class="ws-manager-bar">
+        <form class="ws-create-form" id="ws-create-form">
+          <input type="text" class="search-input" id="new-ws-name" placeholder="New workspace name (e.g. Sales Q4)…" required />
+          <select class="search-input ws-cur-select" id="new-ws-currency" title="Currency" aria-label="Currency">
+            <option value="$|USD|en-US">$ USD</option>
+            <option value="₹|INR|en-IN" selected>₹ INR</option>
+            <option value="€|EUR|en-IE">€ EUR</option>
+            <option value="£|GBP|en-GB">£ GBP</option>
+            <option value="¥|JPY|ja-JP">¥ JPY</option>
+            <option value="A$|AUD|en-AU">A$ AUD</option>
+            <option value="C$|CAD|en-CA">C$ CAD</option>
+            <option value="S$|SGD|en-SG">S$ SGD</option>
+            <option value="AED |AED|en-AE">AED</option>
+            <option value="CHF |CHF|de-CH">CHF</option>
+          </select>
+          <button type="submit" class="btn btn-primary btn-sm">+ Create Workspace</button>
+        </form>
+        <div class="ws-upload-area">
+          <input type="file" id="dataset-file-input" accept=".csv,.json" class="hidden" />
+          <button type="button" class="btn btn-ghost btn-sm" id="upload-dataset-btn">↑ Upload CSV / JSON</button>
+          <span class="meta-inline" id="upload-target-hint">to active workspace</span>
+          <button type="button" class="btn btn-danger btn-sm hidden" id="delete-ws-btn" title="Delete active custom workspace">Delete Workspace</button>
+        </div>
+      </div>
+
       <section class="kpi-strip" id="data-kpi-strip"></section>
       <div class="card fullscreen-card">
         <div class="card-header">

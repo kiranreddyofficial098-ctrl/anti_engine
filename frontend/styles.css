@@ -177,6 +177,49 @@ code {
 .brand-title { font-weight: 700; font-size: 14.5px; letter-spacing: -0.02em; }
 .brand-sub { font-size: 10.5px; color: var(--text-muted); font-weight: 500; }
 
+.workspace-select {
+  margin-left: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 210px;
+  outline: none;
+}
+.workspace-select:hover, .workspace-select:focus {
+  border-color: var(--primary-border);
+}
+
+.ws-manager-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  flex-shrink: 0;
+}
+.ws-create-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ws-cur-select { width: auto !important; min-width: 96px; cursor: pointer; }
+.ws-upload-area {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .main-nav {
   display: flex;
   gap: 4px;

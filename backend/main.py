@@ -12,14 +12,16 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from backend.config import get_settings
+from backend.data_connectors import browse_dataset_rows, ingest_dataset_bytes
 from backend.db import get_db, get_db_status, init_db
+from backend.domains import get_registry_overview
 from backend.events import WorkflowEventBus, _json_safe
 from backend.graph import execute_workflow
 from backend.llm import get_llm_status
@@ -30,6 +32,16 @@ from backend.memory import (
     recall_thread_memory,
 )
 from backend.seed_data import seed_database
+from backend.workspaces import (
+    DEFAULT_WORKSPACE_ID,
+    create_workspace,
+    delete_workspace,
+    ensure_default_workspace,
+    get_workspace,
+    list_workspaces,
+    remove_dataset_from_workspace,
+    update_workspace,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -66,6 +78,26 @@ ALLOWED_COLLECTIONS = {"inventory", "sales_transactions", "suppliers", "warehous
 class WorkflowRequest(BaseModel):
     query: str = Field(..., min_length=3, max_length=2000)
     thread_id: str | None = Field(default=None, max_length=120)
+    workspace_id: str = Field(default=DEFAULT_WORKSPACE_ID, max_length=80)
+
+
+class WorkspaceCreateRequest(BaseModel):
+    name: str = Field(..., min_length=2, max_length=80)
+    description: str = Field(default="", max_length=300)
+    currency_symbol: str = Field(default="$", max_length=6)
+    currency_code: str = Field(default="USD", max_length=8)
+    locale: str = Field(default="en-US", max_length=16)
+    mcp_servers: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkspaceUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=80)
+    description: str | None = Field(default=None, max_length=300)
+    currency_symbol: str | None = Field(default=None, max_length=6)
+    currency_code: str | None = Field(default=None, max_length=8)
+    locale: str | None = Field(default=None, max_length=16)
+    prompt_chips: list[dict[str, str]] | None = None
+    mcp_servers: list[dict[str, Any]] | None = None
 
 
 class SeedRequest(BaseModel):
@@ -76,6 +108,7 @@ class SeedRequest(BaseModel):
 async def lifespan(app: FastAPI):
     settings = get_settings()
     db = init_db()
+    ensure_default_workspace()
     if settings.auto_seed_on_startup:
         summary = seed_database(db, force=False)
         logger.info("Startup DB check: %s", summary)
@@ -113,9 +146,106 @@ def graph_schema() -> dict[str, Any]:
     return GRAPH_SCHEMA
 
 
+@app.get("/api/registry")
+def api_registry() -> dict[str, Any]:
+    return get_registry_overview()
+
+
+@app.get("/api/workspaces")
+def api_list_workspaces() -> dict[str, Any]:
+    items = list_workspaces()
+    return {"items": items, "count": len(items), "default_workspace_id": DEFAULT_WORKSPACE_ID}
+
+
+@app.post("/api/workspaces")
+def api_create_workspace(payload: WorkspaceCreateRequest) -> dict[str, Any]:
+    ws = create_workspace(
+        name=payload.name,
+        description=payload.description,
+        currency_symbol=payload.currency_symbol,
+        currency_code=payload.currency_code,
+        locale=payload.locale,
+        mcp_servers=payload.mcp_servers,
+    )
+    return ws
+
+
+@app.get("/api/workspaces/{workspace_id}")
+def api_get_workspace(workspace_id: str) -> dict[str, Any]:
+    ws = get_workspace(workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    return ws
+
+
+@app.patch("/api/workspaces/{workspace_id}")
+def api_update_workspace(workspace_id: str, payload: WorkspaceUpdateRequest) -> dict[str, Any]:
+    ws = update_workspace(workspace_id, payload.model_dump(exclude_none=True))
+    if not ws:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    return ws
+
+
+@app.delete("/api/workspaces/{workspace_id}")
+def api_delete_workspace(workspace_id: str) -> dict[str, Any]:
+    if workspace_id == DEFAULT_WORKSPACE_ID:
+        raise HTTPException(status_code=400, detail="Cannot delete the built-in retail-demo workspace.")
+    ok = delete_workspace(workspace_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    return {"deleted": True, "workspace_id": workspace_id}
+
+
+@app.post("/api/workspaces/{workspace_id}/datasets/upload")
+async def api_upload_dataset(
+    workspace_id: str,
+    file: UploadFile = File(...),
+    name: str | None = Form(default=None),
+) -> dict[str, Any]:
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+    if len(raw) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=400, detail="File exceeds 20 MB limit.")
+    try:
+        return ingest_dataset_bytes(
+            workspace_id=workspace_id,
+            raw_bytes=raw,
+            filename=file.filename or "dataset.csv",
+            dataset_name=name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Failed to parse file: {exc}") from exc
+
+
+@app.get("/api/workspaces/{workspace_id}/datasets/{dataset_id}/rows")
+def api_browse_dataset_rows(
+    workspace_id: str,
+    dataset_id: str,
+    search: str = Query(default=""),
+    limit: int = Query(default=25, ge=1, le=200),
+    skip: int = Query(default=0, ge=0),
+) -> dict[str, Any]:
+    return browse_dataset_rows(workspace_id, dataset_id, search=search, limit=limit, skip=skip)
+
+
+@app.delete("/api/workspaces/{workspace_id}/datasets/{dataset_id}")
+def api_delete_dataset(workspace_id: str, dataset_id: str) -> dict[str, Any]:
+    ok = remove_dataset_from_workspace(workspace_id, dataset_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Workspace or dataset not found")
+    return {"deleted": True, "workspace_id": workspace_id, "dataset_id": dataset_id}
+
+
 @app.post("/api/workflows/run")
 def run_workflow_sync(payload: WorkflowRequest) -> dict[str, Any]:
-    record = execute_workflow(payload.query, thread_id=payload.thread_id)
+    record = execute_workflow(
+        payload.query,
+        thread_id=payload.thread_id,
+        workspace_id=payload.workspace_id,
+    )
     return record
 
 
@@ -132,6 +262,7 @@ async def stream_workflow(payload: WorkflowRequest) -> StreamingResponse:
                 payload.query,
                 thread_id=th_id,
                 workflow_id=wf_id,
+                workspace_id=payload.workspace_id,
                 bus=bus,
             )
         except Exception:
@@ -162,8 +293,9 @@ async def stream_workflow(payload: WorkflowRequest) -> StreamingResponse:
 def api_list_workflows(
     limit: int = Query(default=50, ge=1, le=200),
     thread_id: str | None = Query(default=None),
+    workspace_id: str | None = Query(default=None),
 ) -> dict[str, Any]:
-    items = list_workflows(limit=limit, thread_id=thread_id)
+    items = list_workflows(limit=limit, thread_id=thread_id, workspace_id=workspace_id)
     return {"items": items, "count": len(items)}
 
 
