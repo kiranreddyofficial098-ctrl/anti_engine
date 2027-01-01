@@ -6,10 +6,13 @@ honoring top/bottom/both rankings, groupings, time series, and anomaly detection
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 import uuid
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 import numpy as np
 import pandas as pd
@@ -23,7 +26,7 @@ from backend.agents.planner import (
 )
 from backend.data_connectors import load_dataset_dataframe
 from backend.events import WorkflowEventBus, _json_safe, utc_now_iso
-from backend.llm import get_llm
+from backend.llm import get_llm_candidates
 from backend.memory import (
     create_workflow_record,
     finalize_workflow_record,
@@ -49,26 +52,43 @@ def _generate_generic_recommendations(
     rows_context: list[dict[str, Any]],
     metric_label: str = "metric",
     is_lowest: bool = False,
+    currency_symbol: str = "$",
+    currency_code: str = "USD",
+    available_columns: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Generate actionable, data-grounded recommendations for custom workspace queries."""
-    llm, _ = get_llm(temperature=0.2)
-    if llm is not None and rows_context:
-        try:
-            structured = llm.with_structured_output(_GenericRecommendationBundle)
-            prompt = (
-                "You are a concise business strategy advisor.\n"
-                "Using ONLY the dataset findings below, give 3 practical, concrete, "
-                "prioritized recommendations directly answering the user's question.\n"
-                "Reference the actual item names and numbers from the rows.\n"
-                f"Dataset: {dataset_name}\n"
-                f"User Question: {user_query}\n"
-                f"Findings (up to 10 rows): {rows_context[:10]}"
-            )
-            bundle = structured.invoke(prompt)
-            if bundle and bundle.decisions:
-                return [d.model_dump() for d in bundle.decisions], bundle.summary
-        except Exception:
-            pass
+    from datetime import datetime, timezone
+
+    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    cols_str = ", ".join(available_columns) if available_columns else "not specified"
+    candidates = get_llm_candidates(temperature=0.2)
+    if candidates and rows_context:
+        prompt = (
+            "You are a concise business strategy advisor.\n"
+            f"Today's date is {today_str}. Use realistic forward-looking timelines relative to today (e.g., 'Within 2 weeks', 'Next 30 days', 'Next quarter') — NEVER cite past years like 2024.\n"
+            f"Format all monetary values using the workspace currency: {currency_code} ({currency_symbol}).\n"
+            f"Available dataset columns: {cols_str}.\n"
+            "Do NOT recommend actions that assume missing columns or data (for example, do NOT mention stockouts, inventory allocation, or suppliers unless those columns exist in the dataset).\n"
+            "Using ONLY the dataset findings below, give 3 practical, concrete, "
+            "prioritized recommendations directly answering the user's question.\n"
+            "Reference the actual item names and numbers from the rows.\n"
+            f"Dataset: {dataset_name}\n"
+            f"User Question: {user_query}\n"
+            f"Findings (up to 10 rows): {rows_context[:10]}"
+        )
+        for llm, llm_label in candidates:
+            try:
+                structured = llm.with_structured_output(_GenericRecommendationBundle)
+                bundle = structured.invoke(prompt)
+                if bundle and bundle.decisions:
+                    return [d.model_dump() for d in bundle.decisions], bundle.summary
+            except Exception as exc:
+                logger.warning(
+                    "Recommendation LLM call failed on %s (%s): %s — trying next provider if available.",
+                    llm_label,
+                    type(exc).__name__,
+                    exc,
+                )
 
     # Deterministic fallback grounded directly in the returned rows
     sample_names: list[str] = []
@@ -649,12 +669,21 @@ def execute_generic_workflow(
                 decision_summary = ""
                 if ask_recs and rows:
                     is_low_q = any(k in q_low for k in ("lowest", "worst", "bottom", "weakest", "underperform", "slowest", "poor", "least"))
+                    catalog_cols = [
+                        c["name"]
+                        for t in catalog
+                        for c in (t.get("columns") or [])
+                        if c.get("name")
+                    ]
                     decisions, decision_summary = _generate_generic_recommendations(
                         user_query=user_query,
                         dataset_name=ds_meta["name"] if len(datasets) == 1 else f"{len(datasets)} datasets",
                         rows_context=rows,
                         metric_label=(sql_plan.value_column or "metric").replace("_", " "),
                         is_lowest=is_low_q,
+                        currency_symbol=symbol,
+                        currency_code=workspace.get("currency_code", "USD"),
+                        available_columns=catalog_cols,
                     )
 
                 blocks: list[dict[str, Any]] = []
@@ -782,18 +811,18 @@ def execute_generic_workflow(
                         "feedback": "SQL query validated and executed safely.",
                     },
                     "analysis_results": {"sql": sql_result["sql"], "columns": cols, "rows": rows},
-                    "decisions": [],
-                    "decision_summary": "",
+                    "decisions": decisions,
+                    "decision_summary": decision_summary,
                     "final_response": final_response,
-                    "agent_outputs": {"planner": plan_dict, "data_research": {"row_count": len(rows), "tables": [t["table_name"] for t in catalog]}},
+                    "agent_outputs": {"planner": plan_dict, "data_research": {"row_count": len(rows), "tables": [t["table_name"] for t in catalog]}, "decision": {"count": len(decisions), "summary": decision_summary}},
                     "tool_calls": tool_calls,
                     "evidence": evidence,
                     "trace": [
                         {"node": "planner", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": round(sql_ms, 1), "summary": f"SQL plan ({sql_plan.intent})"},
                         {"node": "data_research", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": round(sql_ms, 1), "summary": f"Returned {len(rows)} row(s)"},
-                    ],
-                    "active_agents": ["planner", "validator", "sales_research", "analysis", "response"],
-                    "skipped_agents": ["inventory_research", "decision"],
+                    ] + ([{"node": "decision", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": 0.0, "summary": f"Generated {len(decisions)} recommendation(s)"}] if decisions else []),
+                    "active_agents": ["planner", "validator", "sales_research", "analysis"] + (["decision"] if decisions else []) + ["response"],
+                    "skipped_agents": ["inventory_research"] + ([] if decisions else ["decision"]),
                     "status": "completed",
                 })
                 record = finalize_workflow_record(wf_id, th_id, user_query, final_state, duration_ms=total_ms, status="completed", workspace_id=ws_id)
@@ -1008,6 +1037,9 @@ def execute_generic_workflow(
             rows_context=rec_rows,
             metric_label=metric_label,
             is_lowest=(sort_dir == "asc"),
+            currency_symbol=symbol,
+            currency_code=workspace.get("currency_code", "USD"),
+            available_columns=all_col_names,
         )
 
     selected_charts: list[dict[str, Any]] = []
@@ -1111,18 +1143,18 @@ def execute_generic_workflow(
         "plan_attempts": 1,
         "plan_validation": validation,
         "analysis_results": {"summary": summary, "top_rows": top_rows, "bottom_rows": bot_rows, "anomalies": anomalies},
-        "decisions": [],
-        "decision_summary": "",
+        "decisions": decisions,
+        "decision_summary": decision_summary,
         "final_response": final_response,
-        "agent_outputs": {"planner": plan, "analysis": summary},
+        "agent_outputs": {"planner": plan, "analysis": summary, "decision": {"count": len(decisions), "summary": decision_summary}},
         "tool_calls": tool_calls,
         "evidence": evidence,
         "trace": [
             {"node": "planner", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": round(p_ms, 1), "summary": f"Planned {intent}"},
             {"node": "analysis", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": round(a_ms, 1), "summary": f"Analyzed {len(df)} rows"},
-        ],
-        "active_agents": ["planner", "validator", "sales_research", "analysis", "response"],
-        "skipped_agents": ["inventory_research", "decision"],
+        ] + ([{"node": "decision", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": 0.0, "summary": f"Generated {len(decisions)} recommendation(s)"}] if decisions else []),
+        "active_agents": ["planner", "validator", "sales_research", "analysis"] + (["decision"] if decisions else []) + ["response"],
+        "skipped_agents": ["inventory_research"] + ([] if decisions else ["decision"]),
         "status": "completed",
     })
 

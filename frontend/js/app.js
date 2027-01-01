@@ -344,6 +344,26 @@ function handleStreamEvent(type, ev) {
     state.sharedState = ev.data?.state_snapshot || state.sharedState;
     state.checkpoints = ev.data?.checkpoints || [];
     state.activeThreadTurns += 1;
+
+    // Sync final DAG node colors (green for completed active agents, muted for skipped)
+    dag.setNodeState('input', { status: 'completed' });
+    const mappedActive = new Set((state.sharedState.active_agents || []).map(mapDagNodeId));
+    for (const n of mappedActive) {
+      const tr = (state.sharedState.trace || []).find((t) => mapDagNodeId(t.node) === n);
+      dag.setNodeState(n, { status: 'completed', ...(tr?.duration_ms != null ? { duration_ms: tr.duration_ms } : {}) });
+    }
+    for (const n of state.sharedState.skipped_agents || []) {
+      const mapped = mapDagNodeId(n);
+      if (!mappedActive.has(mapped)) dag.setNodeState(mapped, { status: 'skipped' });
+    }
+    // Count tool calls per node
+    const toolCounts = {};
+    for (const tc of state.sharedState.tool_calls || []) {
+      const key = mapDagNodeId(tc.agent);
+      toolCounts[key] = (toolCounts[key] || 0) + 1;
+    }
+    for (const [k, v] of Object.entries(toolCounts)) dag.setNodeState(k, { tool_count: v });
+
     setRunBadge('completed', 'Completed');
     $('#workflow-meta-inline').textContent =
       `${state.currentWorkflowId} · ${Math.round(ev.duration_ms || 0)}ms · ${state.checkpoints.length} ckpts saved`;

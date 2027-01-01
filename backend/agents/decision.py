@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 
 from backend.agents.planner import has_inventory_check_intent, wants_recommendations
 from backend.events import fmt_inr, get_current_bus, utc_now_iso
-from backend.llm import get_llm
+from backend.llm import get_llm_candidates
 from backend.state import DecisionItem, OrchestrationState
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger(__name__)
 
 
 class DecisionBundle(BaseModel):
@@ -413,37 +416,50 @@ def decision_node(state: OrchestrationState) -> dict[str, Any]:
         }
 
     bundle: DecisionBundle | None = None
-    llm, llm_label = get_llm(temperature=0.15)
+    candidates = get_llm_candidates(temperature=0.15)
+    llm_label = "policy_impact_ranker"
+    used_llm = False
     analysis = state.get("analysis_results") or {}
 
-    if llm is not None:
-        try:
-            structured_llm = llm.with_structured_output(DecisionBundle)
-            intent = (state.get("plan") or {}).get("intent", "comprehensive_review")
-            focus_rule = (
-                "Focus EXCLUSIVELY on clearing the overstock SKUs listed below (markdowns, bundling, reorder freeze, B2B/flash channels). "
-                "Do NOT recommend stockout purchase orders unless the user asked about stockouts."
+    if candidates:
+        intent = (state.get("plan") or {}).get("intent", "comprehensive_review")
+        focus_rule = (
+            "Focus EXCLUSIVELY on clearing the overstock SKUs listed below (markdowns, bundling, reorder freeze, B2B/flash channels). "
+            "Do NOT recommend stockout purchase orders unless the user asked about stockouts."
+            if intent == "overstock_clearance"
+            else "Directly address the user's specific request using only the relevant data below."
+        )
+        prompt = (
+            "You are the Decision Agent for NovaGrid Retail India Pvt. Ltd. (currency: INR ₹). "
+            f"{focus_rule}\n"
+            "Produce 3 to 5 prioritized, concrete, financially grounded business decisions.\n"
+            f"User Request: {state['user_query']}\n"
+            f"Detected Intent: {intent}\n"
+            f"Portfolio KPIs: {analysis.get('portfolio_kpis')}\n"
+            f"Overstock Items: {analysis.get('overstock_items', [])[:8]}\n"
+            + (
+                ""
                 if intent == "overstock_clearance"
-                else "Directly address the user's specific request using only the relevant data below."
+                else f"Top Stockout Risks: {analysis.get('stockout_risks', [])[:5]}\n"
             )
-            prompt = (
-                "You are the Decision Agent for NovaGrid Retail India Pvt. Ltd. (currency: INR ₹). "
-                f"{focus_rule}\n"
-                "Produce 3 to 5 prioritized, concrete, financially grounded business decisions.\n"
-                f"User Request: {state['user_query']}\n"
-                f"Detected Intent: {intent}\n"
-                f"Portfolio KPIs: {analysis.get('portfolio_kpis')}\n"
-                f"Overstock Items: {analysis.get('overstock_items', [])[:8]}\n"
-                + (
-                    ""
-                    if intent == "overstock_clearance"
-                    else f"Top Stockout Risks: {analysis.get('stockout_risks', [])[:5]}\n"
+            + f"Anomalies: {analysis.get('anomalies', [])[:5]}"
+        )
+        for cand_llm, cand_label in candidates:
+            try:
+                structured_llm = cand_llm.with_structured_output(DecisionBundle)
+                result = structured_llm.invoke(prompt)
+                if result and result.decisions:
+                    bundle = result
+                    llm_label = cand_label
+                    used_llm = True
+                    break
+            except Exception as exc:
+                logger.warning(
+                    "Decision LLM call failed on %s (%s): %s — trying next provider if available.",
+                    cand_label,
+                    type(exc).__name__,
+                    exc,
                 )
-                + f"Anomalies: {analysis.get('anomalies', [])[:5]}"
-            )
-            bundle = structured_llm.invoke(prompt)
-        except Exception:
-            bundle = None
 
     if bundle is None or not bundle.decisions:
         bundle = _build_deterministic_decisions(state)
@@ -456,7 +472,7 @@ def decision_node(state: OrchestrationState) -> dict[str, Any]:
             "id": "EV-DEC-01",
             "agent": "decision",
             "source": "decision_engine",
-            "tool": f"llm:{llm_label}" if llm else "policy_impact_ranker",
+            "tool": f"llm:{llm_label}" if used_llm else "policy_impact_ranker",
             "title": f"{len(decisions_dicts)} Prioritized Business Decisions",
             "summary": bundle.summary,
             "metrics": {

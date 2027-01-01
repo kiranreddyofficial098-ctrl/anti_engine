@@ -254,19 +254,14 @@ export function renderResponseView(stateSnapshot) {
   const mode = resp.presentation_mode || 'inventory_action';
   const days = resp.time_window_days || 90;
 
-  // 1. Concise Answer Header (headline + 1-line summary; findings collapsible)
+  // 1. Concise Answer Header (headline + summary + highlights shown directly)
   const findingsList = resp.key_findings || [];
   const findingsHtml = findingsList.length
     ? `
-      <details class="quiet-drawer">
-        <summary>
-          <span class="drawer-summary-left"><span class="drawer-chevron">▸</span><span>Key Highlights (${findingsList.length})</span></span>
-          <span class="meta-inline">Expand</span>
-        </summary>
-        <div class="drawer-body">
-          <ul class="findings-clean" style="margin-top:0">${findingsList.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
-        </div>
-      </details>
+      <div class="answer-highlights">
+        <div class="section-title" style="margin:0 0 8px"><span>Key Highlights</span></div>
+        <ul class="findings-clean" style="margin:0">${findingsList.map((f) => `<li>${esc(f)}</li>`).join('')}</ul>
+      </div>
     `
     : '';
 
@@ -329,10 +324,10 @@ export function renderResponseView(stateSnapshot) {
     `;
   }
 
-  // Expandable key highlights
+  // Key highlights (directly visible)
   mainContent += findingsHtml;
 
-  // Ranked Stock / Overstock Breakdown Table (collapsible to keep the main response concise)
+  // Ranked Stock / Overstock Breakdown Table (directly visible — it's the core answer)
   if ((resp.stock_check_items || []).length) {
     const critN = resp.stock_check_items.filter((i) => i.stock_status === 'CRITICAL_STOCKOUT').length;
     const allOverstock = resp.stock_check_items.every((i) => i.stock_status === 'OVERSTOCK');
@@ -343,84 +338,76 @@ export function renderResponseView(stateSnapshot) {
       ? `${resp.stock_check_items.length} aging / excess SKUs`
       : (critN > 0 ? `${critN} critical · ${resp.stock_check_items.length - critN} other` : `${resp.stock_check_items.length} products`);
     mainContent += `
-      <details class="quiet-drawer">
-        <summary>
-          <span class="drawer-summary-left"><span class="drawer-chevron">▸</span><span>${drawerTitle}</span></span>
+      <div class="card" style="margin-top:12px">
+        <div class="card-header">
+          <h4 style="margin:0;font-size:13px">${drawerTitle}</h4>
           <span class="meta-inline">${esc(stockSummary)}</span>
-        </summary>
-        <div class="drawer-body flush">
-          <div class="table-wrap">
-            <table class="data-table">
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>SKU</th>
-                  <th>Product</th>
-                  <th>Revenue</th>
-                  <th>Avail Qty</th>
-                  <th>Lead Time</th>
-                  <th>Days of Supply</th>
-                  <th>Status</th>
-                  <th>Reorder Qty</th>
-                </tr>
-              </thead>
-              <tbody>
-                ${resp.stock_check_items.map((item) => `
-                  <tr>
-                    <td class="mono">${item.rank}</td>
-                    <td class="mono">${esc(item.sku)}</td>
-                    <td>${esc(item.name)}</td>
-                    <td class="mono">${fmtCompactInr(item.revenue_usd)}</td>
-                    <td class="mono">${item.available_qty}</td>
-                    <td class="mono">${item.lead_time_days}d</td>
-                    <td class="mono">${Number(item.days_of_supply || 0).toFixed(1)}d</td>
-                    <td><span class="status-tag status-${esc(item.stock_status)}">${esc(item.stock_status)}</span></td>
-                    <td class="mono"><strong>${item.recommended_order_qty || '—'}</strong></td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
         </div>
-      </details>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>SKU</th>
+                <th>Product</th>
+                <th>Revenue</th>
+                <th>Avail Qty</th>
+                <th>Lead Time</th>
+                <th>Days of Supply</th>
+                <th>Status</th>
+                <th>Reorder Qty</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${resp.stock_check_items.map((item) => `
+                <tr>
+                  <td class="mono">${item.rank}</td>
+                  <td class="mono">${esc(item.sku)}</td>
+                  <td>${esc(item.name)}</td>
+                  <td class="mono">${fmtCompactInr(item.revenue_usd)}</td>
+                  <td class="mono">${item.available_qty}</td>
+                  <td class="mono">${item.lead_time_days}d</td>
+                  <td class="mono">${Number(item.days_of_supply || 0).toFixed(1)}d</td>
+                  <td><span class="status-tag status-${esc(item.stock_status)}">${esc(item.stock_status)}</span></td>
+                  <td class="mono"><strong>${item.recommended_order_qty || '—'}</strong></td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </div>
     `;
   }
 
-  // Decisions (collapsed drawer; each recommendation expands individually!)
+  // Decisions / Recommendations (directly displayed in a legible format — no expand required)
   if (resp.show_decisions && (resp.decisions || []).length) {
     mainContent += `
-      <details class="quiet-drawer">
-        <summary>
-          <span class="drawer-summary-left"><span class="drawer-chevron">▸</span><span>Recommended Actions (${resp.decisions.length})</span></span>
-          <span class="meta-inline">Expand</span>
-        </summary>
-        <div class="drawer-body">
-          <div class="decision-grid">
-            ${resp.decisions.map((d) => `
-              <details class="decision-accordion">
-                <summary>
-                  <span class="decision-acc-left">
-                    <span class="priority-badge priority-${esc(d.priority)}">${esc(d.priority)}</span>
-                    <span class="decision-acc-title">${esc(d.title)}</span>
-                  </span>
-                  <span class="meta-chip impact">${esc(d.impact_label || fmtCompactInr(d.estimated_impact_usd))}</span>
-                </summary>
-                <div class="decision-acc-body">
-                  <p class="decision-body">${esc(d.recommendation)}</p>
-                  <div class="decision-meta">
-                    <span class="meta-chip">${esc(d.owner)}</span>
-                    <span class="meta-chip">${esc(d.timeline)}</span>
-                    <span class="conf-bar-wrap">
-                      ${Math.round((d.confidence || 0) * 100)}% confidence
-                      <span class="conf-bar"><span class="conf-fill" style="width:${Math.round((d.confidence || 0) * 100)}%"></span></span>
-                    </span>
-                  </div>
-                </div>
-              </details>
-            `).join('')}
+      <div class="section-title" style="margin-top:18px">
+        <span>Recommended Actions (${resp.decisions.length})</span>
+      </div>
+      <div class="decision-grid">
+        ${resp.decisions.map((d) => `
+          <div class="decision-card">
+            <div class="decision-head">
+              <div>
+                <span class="priority-badge priority-${esc(d.priority)}">${esc(d.priority)}</span>
+                <span class="meta-inline" style="margin-left:6px">${esc(d.category || '')}</span>
+                <h4 class="decision-title">${esc(d.title)}</h4>
+              </div>
+              <span class="meta-chip impact">${esc(d.impact_label || fmtCompactInr(d.estimated_impact_usd))}</span>
+            </div>
+            <p class="decision-body">${esc(d.recommendation)}</p>
+            <div class="decision-meta">
+              <span class="meta-chip">${esc(d.owner)}</span>
+              <span class="meta-chip">${esc(d.timeline)}</span>
+              <span class="conf-bar-wrap">
+                ${Math.round((d.confidence || 0) * 100)}% confidence
+                <span class="conf-bar"><span class="conf-fill" style="width:${Math.round((d.confidence || 0) * 100)}%"></span></span>
+              </span>
+            </div>
           </div>
-        </div>
-      </details>
+        `).join('')}
+      </div>
     `;
   }
 

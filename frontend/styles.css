@@ -1473,6 +1473,15 @@ table.data-table tbody tr:hover td { background: var(--bg-subtle); }
   line-height: 1.55;
 }
 
+.answer-highlights {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 14px 18px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow-sm);
+}
+
 .findings-clean {
   margin: 10px 0 0;
   padding-left: 18px;
