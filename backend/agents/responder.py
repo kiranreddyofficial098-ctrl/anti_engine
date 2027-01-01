@@ -5,7 +5,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from backend.agents.planner import extract_ranking_intent, has_inventory_check_intent
+from backend.agents.planner import (
+    extract_ranking_intent,
+    has_inventory_check_intent,
+    wants_recommendations,
+    wants_summary_kpis,
+)
 from backend.events import fmt_inr, get_current_bus, utc_now_iso
 from backend.llm import get_llm
 from backend.state import OrchestrationState
@@ -237,7 +242,8 @@ def responder_node(state: OrchestrationState) -> dict[str, Any]:
     kpi_cards: list[dict[str, Any]] = []
     key_findings: list[str] = []
     stock_check_items: list[dict[str, Any]] = []
-    show_decisions = mode == "inventory_action" and len(decisions) > 0
+    show_decisions = len(decisions) > 0 and (mode == "inventory_action" or wants_recommendations(query))
+    show_kpis = wants_summary_kpis(query)
     show_details_expanded = mode == "inventory_action"
 
     if mode == "top_by_category":
@@ -653,7 +659,7 @@ def responder_node(state: OrchestrationState) -> dict[str, Any]:
         "headline": headline,
         "executive_summary": narrative,
         "key_findings": key_findings,
-        "kpis": kpi_cards,
+        "kpis": kpi_cards if show_kpis else [],
         "top_by_category": top_by_category if mode == "top_by_category" else [],
         "top_overall_rev": top_overall_rev if mode == "top_products" else [],
         "top_overall_units": top_overall_units if mode == "top_products" else [],

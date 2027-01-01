@@ -245,14 +245,17 @@ function getActiveWorkspace() {
 function renderWorkspaceChips(ws) {
   const container = $('#preset-chips');
   if (!container || !ws) return;
-  const chips = ws.prompt_chips || [];
+  const chips = (ws.prompt_chips || []).slice(0, 4);
   container.innerHTML = chips.map((c) => (
-    `<button class="chip" data-prompt="${escapeHtml(c.prompt)}">${escapeHtml(c.label)}</button>`
+    `<button class="preset-card" type="button" data-prompt="${escapeHtml(c.prompt)}">
+      <span class="preset-card-title">${escapeHtml(c.label)}</span>
+      <span class="preset-card-sub">${escapeHtml(c.prompt)}</span>
+    </button>`
   )).join('');
-  container.querySelectorAll('.chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      $('#query-input').value = chip.dataset.prompt;
-      runWorkflow(chip.dataset.prompt);
+  container.querySelectorAll('.preset-card').forEach((card) => {
+    card.addEventListener('click', () => {
+      $('#query-input').value = card.dataset.prompt;
+      runWorkflow(card.dataset.prompt);
     });
   });
 }
@@ -279,6 +282,86 @@ function applyActiveWorkspaceUI() {
   renderWorkspaceChips(ws);
 }
 
+function closeWorkspaceMenu() {
+  $('#ws-menu')?.classList.add('hidden');
+  $('#ws-trigger-btn')?.setAttribute('aria-expanded', 'false');
+}
+
+function toggleWorkspaceMenu() {
+  const menu = $('#ws-menu');
+  if (!menu) return;
+  const willOpen = menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !willOpen);
+  $('#ws-trigger-btn')?.setAttribute('aria-expanded', String(willOpen));
+}
+
+function selectWorkspace(workspaceId) {
+  closeWorkspaceMenu();
+  if (workspaceId === state.activeWorkspaceId) return;
+  state.activeWorkspaceId = workspaceId;
+  state.activeThreadId = null;
+  state.activeThreadTurns = 0;
+  state.activeDatasetId = null;
+  state.dataPage = 0;
+  updateThreadBanner();
+  renderWorkspaceMenu();
+  applyActiveWorkspaceUI();
+  refreshHistoryCount();
+  if ($('#view-history').classList.contains('active')) loadHistory();
+  if ($('#view-data').classList.contains('active')) loadDataTab();
+  toast(`Switched to workspace: ${getActiveWorkspace()?.name || state.activeWorkspaceId}`, 'info');
+}
+
+function renderWorkspaceMenu() {
+  const menu = $('#ws-menu');
+  const label = $('#ws-trigger-label');
+  const dot = $('#ws-trigger-dot');
+  const activeWs = getActiveWorkspace();
+  if (label && activeWs) label.textContent = activeWs.name;
+  if (dot && activeWs) dot.classList.toggle('demo', activeWs.domain === 'retail_demo');
+  if (!menu) return;
+
+  const itemsHtml = state.workspaces.map((w) => {
+    const isActive = w.workspace_id === state.activeWorkspaceId;
+    const isDemo = w.domain === 'retail_demo';
+    const dsCount = (w.datasets || []).length;
+    const meta = isDemo
+      ? 'Built-in Demo · INR'
+      : `${dsCount} dataset${dsCount === 1 ? '' : 's'} · ${w.currency_code || 'USD'}`;
+    return `
+      <button class="ws-menu-item ${isActive ? 'active' : ''}" type="button" role="option" aria-selected="${isActive}" data-ws-id="${escapeHtml(w.workspace_id)}">
+        <span class="ws-item-left">
+          <span class="ws-trigger-dot ${isDemo ? 'demo' : ''}"></span>
+          <span class="ws-item-copy">
+            <span class="ws-item-name">${escapeHtml(w.name)}</span>
+            <span class="ws-item-meta">${escapeHtml(meta)}</span>
+          </span>
+        </span>
+        ${isActive ? '<span class="ws-item-check">✓</span>' : ''}
+      </button>
+    `;
+  }).join('');
+
+  menu.innerHTML = `
+    <div class="ws-menu-section">Workspaces</div>
+    ${itemsHtml}
+    <div class="ws-menu-divider"></div>
+    <button class="ws-menu-add" type="button" id="ws-menu-add-btn">
+      <span>+</span>
+      <span>Add Workspace</span>
+    </button>
+  `;
+
+  menu.querySelectorAll('.ws-menu-item').forEach((btn) => {
+    btn.addEventListener('click', () => selectWorkspace(btn.dataset.wsId));
+  });
+  $('#ws-menu-add-btn')?.addEventListener('click', () => {
+    closeWorkspaceMenu();
+    switchView('data');
+    setTimeout(() => $('#new-ws-name')?.focus(), 50);
+  });
+}
+
 async function loadWorkspaces(preferredId = null) {
   try {
     const res = await fetchWorkspaces();
@@ -289,12 +372,7 @@ async function loadWorkspaces(preferredId = null) {
     } else {
       state.activeWorkspaceId = targetId;
     }
-    const sel = $('#workspace-select');
-    if (sel) {
-      sel.innerHTML = state.workspaces.map((w) => (
-        `<option value="${escapeHtml(w.workspace_id)}" ${w.workspace_id === state.activeWorkspaceId ? 'selected' : ''}>${escapeHtml(w.name)}</option>`
-      )).join('');
-    }
+    renderWorkspaceMenu();
     applyActiveWorkspaceUI();
   } catch { /* ignore */ }
 }
@@ -547,18 +625,15 @@ function bindEvents() {
   $('#theme-toggle-btn')?.addEventListener('click', toggleTheme);
   $('#toggle-rail-btn')?.addEventListener('click', toggleRail);
   $('#collapse-rail-btn')?.addEventListener('click', () => setRailCollapsed(true));
-  $('#workspace-select')?.addEventListener('change', (e) => {
-    state.activeWorkspaceId = e.target.value;
-    state.activeThreadId = null;
-    state.activeThreadTurns = 0;
-    state.activeDatasetId = null;
-    state.dataPage = 0;
-    updateThreadBanner();
-    applyActiveWorkspaceUI();
-    refreshHistoryCount();
-    if ($('#view-history').classList.contains('active')) loadHistory();
-    if ($('#view-data').classList.contains('active')) loadDataTab();
-    toast(`Switched to workspace: ${getActiveWorkspace()?.name || state.activeWorkspaceId}`, 'info');
+  $('#ws-trigger-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    toggleWorkspaceMenu();
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest?.('#ws-dropdown')) closeWorkspaceMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeWorkspaceMenu();
   });
 
   $('#ws-create-form')?.addEventListener('submit', async (e) => {
@@ -659,7 +734,14 @@ function bindEvents() {
     $('#trace-count').textContent = '0 events';
     $('#ckpt-count').textContent = '0';
     $('#query-input').value = '';
-    $('#subview-response').innerHTML = '<div class="empty-state"><h3>New Thread Ready</h3><p>Submit a prompt to start a brand-new persistent workflow in MongoDB.</p></div>';
+    $('#subview-response').innerHTML = `
+      <div class="empty-state hero-centered">
+        <h3>Ask anything about your workspace data</h3>
+        <p>Switch workspaces in the top bar or upload your own CSV/JSON dataset in <strong>Data &amp; Workspaces</strong> to orchestrate agents on any data.</p>
+        <div class="preset-grid-2x2" id="preset-chips"></div>
+      </div>
+    `;
+    renderWorkspaceChips(getActiveWorkspace());
     renderSharedStateJson();
     switchView('orchestrator');
     toast('Started a fresh thread', 'info');

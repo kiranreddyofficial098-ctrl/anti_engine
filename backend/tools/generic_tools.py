@@ -14,15 +14,149 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from backend.agents.planner import extract_ranking_intent
+from pydantic import BaseModel, Field
+
+from backend.agents.planner import (
+    extract_ranking_intent,
+    wants_recommendations,
+    wants_summary_kpis,
+)
 from backend.data_connectors import load_dataset_dataframe
 from backend.events import WorkflowEventBus, _json_safe, utc_now_iso
+from backend.llm import get_llm
 from backend.memory import (
     create_workflow_record,
     finalize_workflow_record,
     recall_thread_memory,
 )
+from backend.state import DecisionItem
+from backend.tools.sql_planner import (
+    build_workspace_sqlite_conn,
+    plan_and_execute_sql,
+)
 from backend.workspaces import fmt_currency
+
+
+class _GenericRecommendationBundle(BaseModel):
+    summary: str = ""
+    decisions: list[DecisionItem] = Field(default_factory=list)
+
+
+def _generate_generic_recommendations(
+    *,
+    user_query: str,
+    dataset_name: str,
+    rows_context: list[dict[str, Any]],
+    metric_label: str = "metric",
+    is_lowest: bool = False,
+) -> tuple[list[dict[str, Any]], str]:
+    """Generate actionable, data-grounded recommendations for custom workspace queries."""
+    llm, _ = get_llm(temperature=0.2)
+    if llm is not None and rows_context:
+        try:
+            structured = llm.with_structured_output(_GenericRecommendationBundle)
+            prompt = (
+                "You are a concise business strategy advisor.\n"
+                "Using ONLY the dataset findings below, give 3 practical, concrete, "
+                "prioritized recommendations directly answering the user's question.\n"
+                "Reference the actual item names and numbers from the rows.\n"
+                f"Dataset: {dataset_name}\n"
+                f"User Question: {user_query}\n"
+                f"Findings (up to 10 rows): {rows_context[:10]}"
+            )
+            bundle = structured.invoke(prompt)
+            if bundle and bundle.decisions:
+                return [d.model_dump() for d in bundle.decisions], bundle.summary
+        except Exception:
+            pass
+
+    # Deterministic fallback grounded directly in the returned rows
+    sample_names: list[str] = []
+    for r in rows_context[:4]:
+        lbl = r.get("label")
+        if lbl is None:
+            for v in r.values():
+                if isinstance(v, str) and v.strip():
+                    lbl = v
+                    break
+        if lbl:
+            sample_names.append(str(lbl))
+    focus_str = ", ".join(sample_names) if sample_names else f"the flagged items in {dataset_name}"
+
+    if is_lowest:
+        items = [
+            DecisionItem(
+                decision_id="DEC-01",
+                priority="HIGH",
+                category="Promotions & Recovery",
+                title=f"Run a Targeted Promotion or Bundle Test on {len(sample_names) or 'Lowest'} Performers",
+                recommendation=f"Pair {focus_str} with top-performing items or test a limited-time 15–25% promotional offer to measure demand lift before making permanent cuts.",
+                rationale=f"Testing demand elasticity quickly reveals whether low {metric_label} is driven by price sensitivity or low visibility.",
+                impact_label="Fast demand test",
+                confidence=0.80,
+                owner="Growth & Merchandising",
+                timeline="Within 14 days",
+                supporting_skus=sample_names,
+            ),
+            DecisionItem(
+                decision_id="DEC-02",
+                priority="MEDIUM",
+                category="Positioning & Pricing",
+                title="Audit Pricing, Placement & Channel Fit",
+                recommendation=f"Review how {focus_str} are priced and positioned across channels. Improve visibility in stronger channels and check customer feedback or ratings for friction points.",
+                rationale="Low performance is often caused by weak placement, mismatched audience, or uncompetitive pricing.",
+                impact_label="Margin-safe upside",
+                confidence=0.76,
+                owner="Product & Marketing",
+                timeline="Within 21 days",
+                supporting_skus=sample_names,
+            ),
+            DecisionItem(
+                decision_id="DEC-03",
+                priority="MEDIUM",
+                category="Portfolio Optimization",
+                title="Reallocate Spend or Phase Out Persistent Laggards",
+                recommendation=f"Set a 30-day target for {focus_str}. If {metric_label} does not improve, reduce investment, clear remaining focus, and shift budget toward top performers.",
+                rationale="Concentrating effort on higher-return items improves blended performance across the portfolio.",
+                impact_label="Protects ROI & focus",
+                confidence=0.74,
+                owner="Leadership / Ops",
+                timeline="Next 30–60 days",
+                supporting_skus=sample_names,
+            ),
+        ]
+    else:
+        items = [
+            DecisionItem(
+                decision_id="DEC-01",
+                priority="HIGH",
+                category="Performance Action",
+                title="Double Down on High-Return Segments",
+                recommendation=f"Prioritize budget and attention around the strongest patterns identified in {focus_str} while validating capacity to sustain growth.",
+                rationale="Scaling proven performers yields higher short-term return than spreading effort evenly.",
+                impact_label="Focused growth upside",
+                confidence=0.80,
+                owner="Operations & Growth",
+                timeline="Within 14 days",
+                supporting_skus=sample_names,
+            ),
+            DecisionItem(
+                decision_id="DEC-02",
+                priority="MEDIUM",
+                category="Diagnostic Review",
+                title="Investigate Drivers Behind Performance Gaps",
+                recommendation=f"Compare top vs lagging entries across pricing, channel, region, and timing in {dataset_name} to replicate winning habits across weaker segments.",
+                rationale="Controlled comparisons isolate actionable levers without guesswork.",
+                impact_label="Repeatable playbook",
+                confidence=0.75,
+                owner="Analytics Team",
+                timeline="Within 21 days",
+                supporting_skus=sample_names,
+            ),
+        ]
+
+    summary = f"Generated {len(items)} recommendation(s) focused on {focus_str}."
+    return [d.model_dump() for d in items], summary
 
 
 def describe_dataset_schema(df: pd.DataFrame, dataset_meta: dict[str, Any]) -> dict[str, Any]:
@@ -58,6 +192,72 @@ def _match_column_from_query(query: str, candidates: list[str], fallback: str = 
             best_score = score
             best_col = col
     return best_col or fallback
+
+
+def _is_id_column(col: str) -> bool:
+    cl = (col or "").lower()
+    return cl == "id" or cl.endswith("_id") or cl.endswith(" id")
+
+
+def _resolve_id_column_to_name(
+    workspace_id: str,
+    datasets: list[dict[str, Any]],
+    current_ds_id: str,
+    df: pd.DataFrame,
+    group_col: str,
+) -> tuple[pd.DataFrame, str, str | None]:
+    """If `group_col` is an ID (e.g. `employee_id`), map it to a human-readable name column
+    from another dataset in the same workspace that shares that key.
+
+    Returns (possibly_enriched_df, display_group_col, joined_dataset_name_or_None).
+    """
+    if not group_col or not _is_id_column(group_col) or group_col not in df.columns:
+        return df, group_col, None
+
+    prefix = group_col.lower()[:-3] if group_col.lower().endswith("_id") else ""
+    preferred_names = []
+    if prefix:
+        preferred_names.extend([f"{prefix}_name", f"{prefix}_title", f"{prefix}_label"])
+    preferred_names.append("name")
+
+    for other in datasets:
+        if other.get("dataset_id") == current_ds_id:
+            continue
+        other_cols = [c.get("name", "") for c in (other.get("columns") or []) if c.get("name")]
+        if group_col not in other_cols:
+            continue
+
+        other_low = {c.lower(): c for c in other_cols}
+        name_col = next((other_low[p] for p in preferred_names if p in other_low), None)
+        if not name_col:
+            name_col = next(
+                (c for c in other_cols if not _is_id_column(c) and "name" in c.lower()),
+                None,
+            )
+        if not name_col:
+            continue
+
+        other_df = load_dataset_dataframe(workspace_id, other["dataset_id"])
+        if other_df.empty or group_col not in other_df.columns or name_col not in other_df.columns:
+            continue
+
+        lookup = (
+            other_df[[group_col, name_col]]
+            .dropna(subset=[group_col])
+            .drop_duplicates(subset=[group_col])
+        )
+        mapping = dict(zip(lookup[group_col].astype(str), lookup[name_col].astype(str)))
+        enriched = df.copy()
+        enriched[name_col] = enriched[group_col].astype(str).map(mapping).fillna(enriched[group_col].astype(str))
+        return enriched, name_col, other.get("name")
+
+    return df, group_col, None
+
+
+def _default_agg_for_metric(metric_col: str) -> str:
+    m_low = (metric_col or "").lower()
+    avg_hints = ("score", "rating", "pct", "percent", "ratio", "rate", "avg", "mean", "gpa", "nps", "utilization", "margin")
+    return "mean" if any(h in m_low for h in avg_hints) else "sum"
 
 
 def aggregate_by_group(
@@ -120,6 +320,13 @@ def detect_numeric_anomalies(df: pd.DataFrame, metric_col: str, label_col: str) 
         return []
     lower = q1 - 1.5 * iqr
     upper = q3 + 1.5 * iqr
+    display_lower = max(0.0, lower) if float(vals.min()) >= 0 else lower
+
+    # Optional identifier column (e.g. order_id, transaction_id) for traceability
+    id_col = next(
+        (c for c in df.columns if c != label_col and (c.lower() == "id" or c.lower().endswith("_id"))),
+        None,
+    )
 
     work = df.copy()
     work["_num"] = pd.to_numeric(work[metric_col], errors="coerce")
@@ -130,14 +337,16 @@ def detect_numeric_anomalies(df: pd.DataFrame, metric_col: str, label_col: str) 
     anomalies: list[dict[str, Any]] = []
     for _, row in outliers.iterrows():
         v = float(row["_num"])
-        name = str(row[label_col]) if label_col in row and row[label_col] is not None else "Row"
+        raw_name = str(row[label_col]) if label_col in row and row[label_col] is not None else "Row"
+        row_id = str(row[id_col]) if id_col and row[id_col] is not None else ""
+        name = f"{raw_name} ({row_id})" if row_id and row_id != raw_name else raw_name
         anomalies.append(
             {
-                "sku": name[:24],
+                "sku": row_id or raw_name[:24],
                 "name": name,
                 "type": "HIGH_OUTLIER" if v > upper else "LOW_OUTLIER",
                 "severity": "HIGH" if abs(v - (q1 + q3) / 2) > 3 * iqr else "MEDIUM",
-                "metric": f"{metric_col}={v:,.2f} (normal {lower:,.1f}–{upper:,.1f})",
+                "metric": f"{metric_col}={v:,.2f} (normal {display_lower:,.1f}–{upper:,.1f})",
             }
         )
     return anomalies
@@ -308,6 +517,298 @@ def execute_generic_workflow(
     date_cols = ds_meta.get("date_columns") or []
     all_col_names = [c.get("name", "") for c in (ds_meta.get("columns") or []) if c.get("name")]
 
+    # 1b. Try LLM-powered schema-driven read-only SQLite planner (supports multi-filters,
+    #     ratios, cross-dataset JOINs, custom groupings & missing-data checks)
+    #     Skip only for pure IQR anomaly detection, which uses our statistical quantile tool.
+    is_pure_anomaly = any(k in q_low for k in ["outlier", "anomal", "unusual"])
+    if not is_pure_anomaly:
+        sql_t0 = time.perf_counter()
+        conn = None
+        try:
+            conn, catalog = build_workspace_sqlite_conn(ws_id, datasets)
+            sql_outcome = plan_and_execute_sql(
+                user_query=user_query,
+                conn=conn,
+                catalog=catalog,
+                prior_memory=prior_memory,
+            )
+        except Exception:
+            sql_outcome = None
+        finally:
+            if conn is not None:
+                conn.close()
+
+        if sql_outcome is not None:
+            sql_plan, sql_result, llm_label = sql_outcome
+            sql_ms = (time.perf_counter() - sql_t0) * 1000
+            if not sql_plan.can_answer:
+                all_tables_desc = ", ".join(
+                    f"{t['table_name']} ({', '.join(c['name'] for c in t['columns'])})"
+                    for t in catalog
+                )
+                headline = sql_plan.headline or f"Cannot answer from '{ds_meta['name']}'"
+                narrative = sql_plan.missing_reason or f"Available tables/columns: {all_tables_desc}"
+                evidence = [
+                    {
+                        "id": "EV-SQL-SCHEMA",
+                        "agent": "planner",
+                        "source": f"workspace.{ws_id}",
+                        "tool": f"sql_planner:{llm_label}",
+                        "title": "Schema Check — Required Data Missing",
+                        "summary": narrative,
+                        "metrics": {"tables": [t["table_name"] for t in catalog]},
+                    }
+                ]
+                final_response = {
+                    "presentation_mode": "generic_blocks",
+                    "workspace_id": ws_id,
+                    "dataset_name": ds_meta["name"] if len(datasets) == 1 else f"{len(datasets)} datasets",
+                    "headline": headline,
+                    "executive_summary": narrative,
+                    "key_findings": [],
+                    "kpis": [
+                        {"label": "Tables Checked", "value": str(len(catalog)), "sub": "Workspace SQL catalog", "tone": "indigo"},
+                        {"label": "Status", "value": "Missing Data", "sub": "Not in schema", "tone": "amber"},
+                    ],
+                    "blocks": [],
+                    "selected_charts": [],
+                    "show_decisions": False,
+                    "decisions": [],
+                    "evidence": evidence,
+                    "tool_calls": [],
+                    "follow_up_suggestions": [c["prompt"] for c in (workspace.get("prompt_chips") or [])[:3]],
+                    "generated_at": utc_now_iso(),
+                }
+                total_ms = (time.perf_counter() - t0) * 1000
+                final_state = _json_safe({
+                    "workflow_id": wf_id,
+                    "thread_id": th_id,
+                    "workspace_id": ws_id,
+                    "user_query": user_query,
+                    "llm_mode": llm_label,
+                    "prior_memory": prior_memory,
+                    "plan": {"goal": user_query, "intent": "missing_data", "tasks": []},
+                    "plan_validation": {"is_valid": True, "score": 1.0, "checks": [], "issues": [], "feedback": narrative},
+                    "final_response": final_response,
+                    "evidence": evidence,
+                    "active_agents": ["planner", "response"],
+                    "skipped_agents": ["sales_research", "inventory_research", "analysis", "decision"],
+                    "status": "completed",
+                })
+                rec = finalize_workflow_record(wf_id, th_id, user_query, final_state, duration_ms=total_ms, status="completed", workspace_id=ws_id)
+                _emit("node_end", "planner", "completed", headline, sql_ms)
+                _emit("workflow_completed", "system", "completed", headline, total_ms, {"workflow_id": wf_id, "thread_id": th_id, "state_snapshot": rec.get("state_snapshot", {}), "checkpoints": []})
+                if bus:
+                    bus.close()
+                return rec
+
+            if sql_result is not None:
+                rows = sql_result["rows"]
+                cols = sql_result["columns"]
+
+                # Hide raw ID columns (e.g. employee_id, review_id) when user didn't ask for IDs
+                # and at least one human-readable non-ID text/name column is present.
+                asks_for_id = bool(re.search(r"\b(?:id|ids|identifier|identifiers|code|codes|sku|skus)\b", q_low))
+                if not asks_for_id and cols:
+                    def _is_id_col(c: str) -> bool:
+                        cl = c.lower()
+                        return cl == "id" or cl.endswith("_id") or cl.endswith(" id")
+
+                    non_id_cols = [c for c in cols if not _is_id_col(c)]
+                    has_name_like = any(
+                        any(k in c.lower() for k in ("name", "title", "label", "employee", "product", "customer", "account"))
+                        for c in non_id_cols
+                    )
+                    if has_name_like and len(non_id_cols) >= 2:
+                        cols = non_id_cols
+                        rows = [{c: r.get(c) for c in cols} for r in rows]
+
+                _emit("node_end", "planner", "completed", f"Generated SQL plan '{sql_plan.intent}' via {llm_label}.", sql_ms, {"plan": sql_plan.model_dump()})
+                _emit("node_end", "validator", "completed", "Read-only SQL validation passed.", 1.0)
+                _emit("node_end", "sales_research", "completed", f"Executed SQL query across {len(catalog)} table(s); returned {len(rows)} row(s).", sql_ms)
+                _emit("node_end", "analysis", "completed", "Prepared structured table & visual blocks.", 1.0)
+
+                show_kpis = wants_summary_kpis(user_query)
+                ask_recs = wants_recommendations(user_query)
+
+                kpis: list[dict[str, Any]] = []
+                if show_kpis:
+                    kpis = [
+                        {"label": "Matched Rows", "value": f"{len(rows):,}", "sub": f"{len(cols)} column(s)", "tone": "indigo"},
+                        {"label": "Tables", "value": str(len(catalog)), "sub": "SQLite sandbox", "tone": "blue"},
+                    ]
+                    if len(rows) == 1 and cols:
+                        for col in cols[:3]:
+                            val = rows[0].get(col)
+                            if isinstance(val, (int, float)):
+                                is_money = any(k in col.lower() for k in ["rev", "sale", "price", "cost", "amount", "profit", "salary", "budget", "mrr", "val"])
+                                formatted = fmt_currency(val, symbol=symbol, locale=locale) if is_money else f"{val:,.2f}"
+                                kpis.append({"label": col.replace("_", " "), "value": formatted, "sub": "Computed result", "tone": "green"})
+
+                decisions: list[dict[str, Any]] = []
+                decision_summary = ""
+                if ask_recs and rows:
+                    is_low_q = any(k in q_low for k in ("lowest", "worst", "bottom", "weakest", "underperform", "slowest", "poor", "least"))
+                    decisions, decision_summary = _generate_generic_recommendations(
+                        user_query=user_query,
+                        dataset_name=ds_meta["name"] if len(datasets) == 1 else f"{len(datasets)} datasets",
+                        rows_context=rows,
+                        metric_label=(sql_plan.value_column or "metric").replace("_", " "),
+                        is_lowest=is_low_q,
+                    )
+
+                blocks: list[dict[str, Any]] = []
+                if rows and not (len(rows) == 1 and len(cols) <= 3):
+                    blocks.append({
+                        "type": "data_table",
+                        "title": f"Query Results ({len(rows)} row{'s' if len(rows) != 1 else ''})",
+                        "columns": cols,
+                        "rows": rows,
+                    })
+
+                selected_charts: list[dict[str, Any]] = []
+                lbl_c = sql_plan.label_column
+                val_c = sql_plan.value_column
+                if sql_plan.chart_type == "bar" and lbl_c in cols and val_c in cols and rows:
+                    selected_charts = [{
+                        "key": "sql_bar",
+                        "title": f"{val_c.replace('_', ' ').title()} by {lbl_c.replace('_', ' ').title()}",
+                        "type": "revenue_bars",
+                        "data": [
+                            {
+                                "label": str(r.get(lbl_c, ""))[:14],
+                                "name": str(r.get(lbl_c, "")),
+                                "value": float(r.get(val_c) or 0),
+                                "margin": 0,
+                            }
+                            for r in rows[:14]
+                            if isinstance(r.get(val_c), (int, float))
+                        ],
+                    }]
+                elif sql_plan.chart_type == "trend" and lbl_c in cols and val_c in cols and rows:
+                    selected_charts = [{
+                        "key": "sql_trend",
+                        "title": f"{val_c.replace('_', ' ').title()} Over Time",
+                        "type": "trend",
+                        "data": [
+                            {
+                                "month": str(r.get(lbl_c, "")),
+                                "revenue_usd": float(r.get(val_c) or 0),
+                                "gross_profit_usd": 0.0,
+                                "units_sold": 0,
+                            }
+                            for r in rows
+                            if isinstance(r.get(val_c), (int, float))
+                        ],
+                    }]
+
+                summary_text = sql_plan.explanation or f"Returned {len(rows)} row(s) from validated read-only SQL query."
+                if len(rows) == 0:
+                    summary_text = "The query ran cleanly against the dataset, but no rows matched those filter conditions."
+
+                evidence = [
+                    {
+                        "id": "EV-SQL-01",
+                        "agent": "data_research",
+                        "source": f"sqlite.workspace.{ws_id}",
+                        "tool": f"sql_planner:{llm_label}",
+                        "title": f"Executed Read-Only SQL ({len(rows)} rows)",
+                        "summary": sql_result["sql"],
+                        "metrics": {
+                            "sql": sql_result["sql"],
+                            "tables": [t["table_name"] for t in catalog],
+                            "row_count": len(rows),
+                            "truncated": sql_result["truncated"],
+                        },
+                    }
+                ]
+                tool_calls = [
+                    {
+                        "agent": "data_research",
+                        "tool": "execute_read_only_sql",
+                        "args": {"tables": [t["table_name"] for t in catalog]},
+                        "record_count": len(rows),
+                        "duration_ms": round(sql_ms, 1),
+                        "timestamp": utc_now_iso(),
+                    }
+                ]
+                final_response = {
+                    "presentation_mode": "generic_blocks",
+                    "workspace_id": ws_id,
+                    "dataset_name": ds_meta["name"] if len(datasets) == 1 else f"{len(datasets)} datasets (SQL)",
+                    "headline": sql_plan.headline or f"Results for: {user_query}",
+                    "executive_summary": summary_text,
+                    "key_findings": [],
+                    "kpis": kpis,
+                    "blocks": blocks,
+                    "selected_charts": [c for c in selected_charts if c.get("data")],
+                    "show_decisions": len(decisions) > 0,
+                    "decisions": decisions,
+                    "decision_summary": decision_summary,
+                    "evidence": evidence,
+                    "tool_calls": tool_calls,
+                    "follow_up_suggestions": [c["prompt"] for c in (workspace.get("prompt_chips") or [])[:3]],
+                    "llm_mode": llm_label,
+                    "generated_at": utc_now_iso(),
+                }
+                total_ms = (time.perf_counter() - t0) * 1000
+                plan_dict = {
+                    **sql_plan.model_dump(),
+                    "goal": user_query,
+                    "tables": [t["table_name"] for t in catalog],
+                    "tasks": [
+                        {"task_id": "T1-SQL-PLAN", "agent": "planner", "title": "Synthesize Read-Only SQL", "description": f"Generated via {llm_label} from schema + sample rows.", "tools": ["sql_planner"]},
+                        {"task_id": "T2-SQL-VAL", "agent": "validator", "title": "Validate Read-Only Safety", "description": "Blocked mutations & multiple statements.", "tools": ["validate_read_only_sql"]},
+                        {"task_id": "T3-SQL-EXEC", "agent": "data_research", "title": "Run SQLite Query", "description": f"Executed across {len(catalog)} table(s).", "tools": ["execute_read_only_sql"]},
+                    ],
+                }
+                final_state = _json_safe({
+                    "workflow_id": wf_id,
+                    "thread_id": th_id,
+                    "workspace_id": ws_id,
+                    "user_query": user_query,
+                    "llm_mode": llm_label,
+                    "prior_memory": prior_memory,
+                    "plan": plan_dict,
+                    "plan_attempts": 1,
+                    "plan_validation": {
+                        "is_valid": True,
+                        "score": 1.0,
+                        "checks": [
+                            {"check_name": "Read-Only SQL Safety", "passed": True, "detail": "Single SELECT/WITH statement verified."},
+                            {"check_name": "Schema Grounding", "passed": True, "detail": f"Executed against {', '.join(t['table_name'] for t in catalog)}."},
+                        ],
+                        "issues": [],
+                        "feedback": "SQL query validated and executed safely.",
+                    },
+                    "analysis_results": {"sql": sql_result["sql"], "columns": cols, "rows": rows},
+                    "decisions": [],
+                    "decision_summary": "",
+                    "final_response": final_response,
+                    "agent_outputs": {"planner": plan_dict, "data_research": {"row_count": len(rows), "tables": [t["table_name"] for t in catalog]}},
+                    "tool_calls": tool_calls,
+                    "evidence": evidence,
+                    "trace": [
+                        {"node": "planner", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": round(sql_ms, 1), "summary": f"SQL plan ({sql_plan.intent})"},
+                        {"node": "data_research", "status": "completed", "timestamp": utc_now_iso(), "duration_ms": round(sql_ms, 1), "summary": f"Returned {len(rows)} row(s)"},
+                    ],
+                    "active_agents": ["planner", "validator", "sales_research", "analysis", "response"],
+                    "skipped_agents": ["inventory_research", "decision"],
+                    "status": "completed",
+                })
+                record = finalize_workflow_record(wf_id, th_id, user_query, final_state, duration_ms=total_ms, status="completed", workspace_id=ws_id)
+                _emit(
+                    "workflow_completed",
+                    "system",
+                    "completed",
+                    f"SQL workflow completed in {total_ms:.0f}ms ({len(rows)} row(s)).",
+                    total_ms,
+                    {"workflow_id": wf_id, "thread_id": th_id, "state_snapshot": record.get("state_snapshot", {}), "checkpoints": []},
+                )
+                if bus:
+                    bus.close()
+                return record
+
     missing_concept = _check_missing_concept(user_query, all_col_names)
     if missing_concept:
         available_metrics = ", ".join(num_cols) if num_cols else "none"
@@ -375,17 +876,20 @@ def execute_generic_workflow(
     metric_col = _match_column_from_query(user_query, num_cols, ds_meta.get("primary_metric_column", ""))
     group_candidates = cat_cols + ([ds_meta["label_column"]] if ds_meta.get("label_column") else [])
     group_col = _match_column_from_query(user_query, group_candidates, ds_meta.get("label_column", ""))
-    agg_func = (
-        "mean"
-        if re.search(r"\b(?:average|avg|mean)\b", q_low)
-        else ("count" if re.search(r"\b(?:count|number of|how many)\b", q_low) else "sum")
-    )
+    if re.search(r"\b(?:average|avg|mean)\b", q_low):
+        agg_func = "mean"
+    elif re.search(r"\b(?:count|number of|how many)\b", q_low):
+        agg_func = "count"
+    elif re.search(r"\b(?:total|sum)\b", q_low):
+        agg_func = "sum"
+    else:
+        agg_func = _default_agg_for_metric(metric_col)
 
     if any(k in q_low for k in ["outlier", "anomal", "unusual", "spike", "drop"]):
         intent = "anomaly_detection"
     elif any(k in q_low for k in ["trend", "over time", "monthly", "timeline", "growth"]) and date_cols:
         intent = "time_series"
-    elif sort_dir in ("asc", "both") or result_limit is not None or any(k in q_low for k in ["top ", "best", "worst", "lowest", "highest", "rank"]):
+    elif sort_dir in ("asc", "both") or result_limit is not None or any(k in q_low for k in ["top ", "best", "worst", "lowest", "highest", "rank", "performing", "performer"]):
         intent = "ranking"
     elif any(k in q_low for k in ["by ", "per ", "each ", "breakdown", "group"]):
         intent = "grouped_breakdown"
@@ -434,6 +938,19 @@ def execute_generic_workflow(
     _emit("node_start", "sales_research", "running", f"Loading rows from '{ds_meta['name']}'...")
     df = load_dataset_dataframe(ws_id, ds_meta["dataset_id"])
     schema = describe_dataset_schema(df, ds_meta)
+
+    # Resolve raw ID columns (e.g. employee_id -> employee_name) from sibling datasets when not asking for IDs
+    asks_for_id = bool(re.search(r"\b(?:id|ids|identifier|identifiers|code|codes|sku|skus)\b", q_low))
+    joined_from: str | None = None
+    if not asks_for_id and group_col and _is_id_column(group_col):
+        df, new_group_col, joined_from = _resolve_id_column_to_name(
+            ws_id, datasets, ds_meta["dataset_id"], df, group_col
+        )
+        if joined_from:
+            group_col = new_group_col
+            plan["group_column"] = group_col
+            plan["joined_name_source"] = joined_from
+
     tool_calls = [
         {
             "agent": "data_research",
@@ -461,21 +978,37 @@ def execute_generic_workflow(
     blocks: list[dict[str, Any]] = []
     metric_label = metric_col.replace("_", " ") if metric_col else "value"
     group_label = group_col.replace("_", " ") if group_col else "item"
-    kpis = [
-        {"label": "Rows", "value": f"{summary['row_count']:,}", "sub": f"{summary['column_count']} columns", "tone": "indigo"},
-    ]
+    show_kpis = wants_summary_kpis(user_query)
+    ask_recs = wants_recommendations(user_query)
+
     if "total" in summary:
         is_money = any(k in metric_col.lower() for k in ["rev", "sale", "price", "cost", "amount", "profit", "salary", "budget", "val"])
         fmt = (lambda v: fmt_currency(v, symbol=symbol, locale=locale)) if is_money else (lambda v: f"{v:,.1f}")
-        kpis.extend([
-            {"label": f"Total {metric_label}", "value": fmt(summary["total"]), "sub": f"Sum across {summary['row_count']} rows", "tone": "blue"},
-            {"label": f"Avg {metric_label}", "value": fmt(summary["mean"]), "sub": f"Range {fmt(summary['min'])} – {fmt(summary['max'])}", "tone": "green"},
-        ])
     else:
         fmt = lambda v: f"{v:,.1f}"
 
-    if anomalies:
-        kpis.append({"label": "Outliers", "value": str(len(anomalies)), "sub": f"IQR flags on {metric_label}", "tone": "amber"})
+    kpis: list[dict[str, Any]] = []
+    if show_kpis:
+        kpis.append({"label": "Rows", "value": f"{summary['row_count']:,}", "sub": f"{summary['column_count']} columns", "tone": "indigo"})
+        if "total" in summary:
+            kpis.extend([
+                {"label": f"Total {metric_label}", "value": fmt(summary["total"]), "sub": f"Sum across {summary['row_count']} rows", "tone": "blue"},
+                {"label": f"Avg {metric_label}", "value": fmt(summary["mean"]), "sub": f"Range {fmt(summary['min'])} – {fmt(summary['max'])}", "tone": "green"},
+            ])
+        if anomalies:
+            kpis.append({"label": "Outliers", "value": str(len(anomalies)), "sub": f"IQR flags on {metric_label}", "tone": "amber"})
+
+    decisions: list[dict[str, Any]] = []
+    decision_summary = ""
+    if ask_recs:
+        rec_rows = bot_rows if sort_dir == "asc" else (anomalies if intent == "anomaly_detection" else top_rows)
+        decisions, decision_summary = _generate_generic_recommendations(
+            user_query=user_query,
+            dataset_name=ds_meta["name"],
+            rows_context=rec_rows,
+            metric_label=metric_label,
+            is_lowest=(sort_dir == "asc"),
+        )
 
     selected_charts: list[dict[str, Any]] = []
     if intent == "ranking" and sort_dir == "both":
@@ -557,8 +1090,9 @@ def execute_generic_workflow(
         "kpis": kpis,
         "blocks": blocks,
         "selected_charts": selected_charts,
-        "show_decisions": False,
-        "decisions": [],
+        "show_decisions": len(decisions) > 0,
+        "decisions": decisions,
+        "decision_summary": decision_summary,
         "evidence": evidence,
         "tool_calls": tool_calls,
         "follow_up_suggestions": [c["prompt"] for c in (workspace.get("prompt_chips") or [])[:3]],

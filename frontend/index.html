@@ -34,9 +34,14 @@
           <span class="brand-title">AntiEngine</span>
           <span class="brand-sub" id="brand-sub">Multi-Agent Orchestrator</span>
         </div>
-        <select class="workspace-select" id="workspace-select" title="Switch active workspace" aria-label="Active workspace">
-          <option value="retail-demo">NovaGrid Retail India (Demo)</option>
-        </select>
+        <div class="ws-dropdown" id="ws-dropdown">
+          <button class="ws-trigger" id="ws-trigger-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch active workspace">
+            <span class="ws-trigger-dot" id="ws-trigger-dot"></span>
+            <span class="ws-trigger-label" id="ws-trigger-label">NovaGrid Retail India</span>
+            <svg class="ws-trigger-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="ws-menu hidden" id="ws-menu" role="listbox" aria-label="Workspaces"></div>
+        </div>
       </div>
 
       <nav class="main-nav" role="tablist" aria-label="Workspace views">
@@ -74,19 +79,48 @@
       </div>
     </header>
 
-    <!-- VIEW: ORCHESTRATOR (Main left column + center-bottom composer + right live workflow rail) -->
+    <!-- VIEW: ORCHESTRATOR (Hover-expanding left tab rail + centered main area + bottom composer + collapsible right workflow rail) -->
     <main class="view view-orchestrator active" id="view-orchestrator">
-      <div class="orchestrator-main">
-        <!-- Sub-tabs inside main workspace -->
-        <div class="workspace-tabs-bar">
-          <div class="panel-tabs" role="tablist">
-            <button class="panel-tab active" data-subtab="response">Response &amp; Evidence</button>
-            <button class="panel-tab" data-subtab="plan">Plan &amp; Validation</button>
-            <button class="panel-tab" data-subtab="metrics">SKU Analytics</button>
-            <button class="panel-tab" data-subtab="state">Shared State</button>
-            <button class="panel-tab" data-subtab="checkpoints">Checkpoints <span class="badge-mini" id="ckpt-count">0</span></button>
+      <div class="orchestrator-body">
+        <!-- LEFT SIDEBAR: AUTO-COLLAPSE / HOVER-EXPAND WORKSPACE TABS -->
+        <aside class="left-tabs-rail" aria-label="Workspace sections">
+          <div class="panel-tabs vertical" role="tablist">
+            <button class="panel-tab active" data-subtab="response" title="Response & Evidence">
+              <span class="tab-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+              </span>
+              <span class="tab-label">Response &amp; Evidence</span>
+            </button>
+            <button class="panel-tab" data-subtab="plan" title="Plan & Validation">
+              <span class="tab-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+              </span>
+              <span class="tab-label">Plan &amp; Validation</span>
+            </button>
+            <button class="panel-tab" data-subtab="metrics" title="SKU Analytics">
+              <span class="tab-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
+              </span>
+              <span class="tab-label">SKU Analytics</span>
+            </button>
+            <button class="panel-tab" data-subtab="state" title="Shared State">
+              <span class="tab-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+              </span>
+              <span class="tab-label">Shared State</span>
+            </button>
+            <button class="panel-tab" data-subtab="checkpoints" title="Checkpoints">
+              <span class="tab-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 15"/></svg>
+              </span>
+              <span class="tab-label">Checkpoints <span class="badge-mini" id="ckpt-count">0</span></span>
+            </button>
           </div>
-          <div class="workspace-bar-right">
+        </aside>
+
+        <div class="orchestrator-main">
+          <!-- Slim Status & Live Workflow Toggle Bar -->
+          <div class="workspace-tabs-bar compact">
             <span class="meta-inline" id="workflow-meta-inline"></span>
             <button class="btn-rail-toggle" id="toggle-rail-btn" type="button" title="Toggle Live Workflow panel" aria-expanded="false" aria-controls="workflow-rail">
               <span class="rail-toggle-dot" id="rail-toggle-dot"></span>
@@ -95,84 +129,73 @@
               <svg class="rail-toggle-chevron" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>
             </button>
           </div>
-        </div>
 
-        <!-- Scrollable Content Area -->
-        <div class="workspace-scroll">
-          <div class="workspace-inner">
-            <div class="subview active" id="subview-response">
-              <div class="empty-state">
-                <div class="empty-hero-icon">
-                  <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+          <!-- Scrollable Content Area -->
+          <div class="workspace-scroll">
+            <div class="workspace-inner">
+              <div class="subview active" id="subview-response">
+                <div class="empty-state hero-centered">
+                  <h3>Ask anything about your workspace data</h3>
+                  <p>Switch workspaces in the top bar or upload your own CSV/JSON dataset in <strong>Data &amp; Workspaces</strong> to orchestrate agents on any data.</p>
+                  <div class="preset-grid-2x2" id="preset-chips"></div>
                 </div>
-                <h3>Ask anything about your workspace data</h3>
-                <p>Switch workspaces in the top bar or upload your own CSV/JSON dataset in <strong>Data &amp; Workspaces</strong> to orchestrate agents on any data.</p>
               </div>
-            </div>
 
-            <div class="subview" id="subview-plan">
-              <div class="empty-state compact"><h3>No execution plan yet</h3><p>Submit a request below to inspect the task graph and 6-gate validation audit.</p></div>
-            </div>
+              <div class="subview" id="subview-plan">
+                <div class="empty-state compact"><h3>No execution plan yet</h3><p>Submit a request below to inspect the task graph and validation audit.</p></div>
+              </div>
 
-            <div class="subview" id="subview-metrics">
-              <div class="empty-state compact"><h3>No SKU metrics yet</h3><p>The Analysis Agent calculates days of supply, turnover, ABC tier, and reorder quantities here.</p></div>
-            </div>
+              <div class="subview" id="subview-metrics">
+                <div class="empty-state compact"><h3>No SKU metrics yet</h3><p>The Analysis Agent calculates days of supply, turnover, ABC tier, and reorder quantities here.</p></div>
+              </div>
 
-            <div class="subview" id="subview-state">
-              <div class="state-toolbar">
-                <div class="filter-pills" id="state-filters">
-                  <button class="filter-pill active" data-slice="all">All</button>
-                  <button class="filter-pill" data-slice="plan">plan</button>
-                  <button class="filter-pill" data-slice="sales_data">sales_data</button>
-                  <button class="filter-pill" data-slice="inventory_data">inventory_data</button>
-                  <button class="filter-pill" data-slice="analysis_results">analysis_results</button>
-                  <button class="filter-pill" data-slice="decisions">decisions</button>
-                  <button class="filter-pill" data-slice="evidence">evidence</button>
-                  <button class="filter-pill" data-slice="prior_memory">prior_memory</button>
+              <div class="subview" id="subview-state">
+                <div class="state-toolbar">
+                  <div class="filter-pills" id="state-filters">
+                    <button class="filter-pill active" data-slice="all">All</button>
+                    <button class="filter-pill" data-slice="plan">plan</button>
+                    <button class="filter-pill" data-slice="sales_data">sales_data</button>
+                    <button class="filter-pill" data-slice="inventory_data">inventory_data</button>
+                    <button class="filter-pill" data-slice="analysis_results">analysis_results</button>
+                    <button class="filter-pill" data-slice="decisions">decisions</button>
+                    <button class="filter-pill" data-slice="evidence">evidence</button>
+                    <button class="filter-pill" data-slice="prior_memory">prior_memory</button>
+                  </div>
+                  <button class="btn btn-ghost btn-sm" id="copy-state-btn">Copy JSON</button>
                 </div>
-                <button class="btn btn-ghost btn-sm" id="copy-state-btn">Copy JSON</button>
+                <pre class="code-box" id="shared-state-json">{}</pre>
               </div>
-              <pre class="code-box" id="shared-state-json">{}</pre>
-            </div>
 
-            <div class="subview" id="subview-checkpoints">
-              <div class="empty-state compact"><h3>No checkpoints yet</h3><p>Each LangGraph node writes a snapshot to MongoDB <code>langgraph_checkpoints</code>.</p></div>
+              <div class="subview" id="subview-checkpoints">
+                <div class="empty-state compact"><h3>No checkpoints yet</h3><p>Each LangGraph node writes a snapshot to MongoDB <code>langgraph_checkpoints</code>.</p></div>
+              </div>
             </div>
           </div>
-        </div>
 
-        <!-- CENTER-BOTTOM USER REQUEST PANEL -->
-        <div class="composer-dock">
-          <div class="composer-dock-inner">
-            <div class="preset-chips" id="preset-chips">
-              <button class="chip" data-prompt="Which products are at critical stockout risk and how much should we reorder right now?">Stockout Risk</button>
-              <button class="chip" data-prompt="Identify aging overstock items tying up working capital and recommend a clearance plan.">Overstock Clearance</button>
-              <button class="chip" data-prompt="Analyze 6-month revenue trends, margins, and inventory turnover across all categories.">6-Month Trends</button>
-              <button class="chip" data-prompt="Compare regional sales performance against warehouse utilization and recommend rebalancing.">Regional vs Hubs</button>
-              <button class="chip" data-prompt="Audit supplier lead times and reliability for all SKUs below reorder point.">Supplier Audit</button>
-              <button class="chip" data-prompt="Show me only revenue performance by category and top-selling SKUs over the last 90 days.">Sales-Only Routing</button>
-            </div>
+          <!-- CENTER-BOTTOM USER REQUEST PANEL -->
+          <div class="composer-dock">
+            <div class="composer-dock-inner">
+              <div class="thread-banner hidden" id="thread-banner">
+                <span class="thread-pill">
+                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+                  Thread <code id="active-thread-id"></code>
+                  <span id="active-thread-turns"></span>
+                </span>
+                <button class="btn-link" id="detach-thread-btn">Detach</button>
+              </div>
 
-            <div class="thread-banner hidden" id="thread-banner">
-              <span class="thread-pill">
-                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-                Thread <code id="active-thread-id"></code>
-                <span id="active-thread-turns"></span>
-              </span>
-              <button class="btn-link" id="detach-thread-btn">Detach</button>
-            </div>
-
-            <div class="composer-card">
-              <input
-                type="text"
-                id="query-input"
-                placeholder="Ask about stockouts, reorders, revenue trends, margins, or warehouses…"
-                autocomplete="off"
-              />
-              <button class="btn btn-primary" id="run-btn">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
-                <span>Run</span>
-              </button>
+              <div class="composer-card">
+                <input
+                  type="text"
+                  id="query-input"
+                  placeholder="Ask about stockouts, reorders, revenue trends, margins, or warehouses…"
+                  autocomplete="off"
+                />
+                <button class="btn btn-primary" id="run-btn">
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg>
+                  <span>Run</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -1,0 +1,31 @@
+employee_id,employee_name,department,role,location,hire_date,salary
+EMP-101,Aarav Reddy,Sales,Account Manager,Bengaluru,2021-05-29,1381000
+EMP-102,Diya Iyer,Engineering,Tech Lead,Delhi NCR,2021-05-02,2793000
+EMP-103,Kabir Verma,Marketing,Growth Marketer,Mumbai,2024-01-13,912000
+EMP-104,Meera Mehta,Engineering,Tech Lead,Bengaluru,2024-06-21,2416000
+EMP-105,Rohan Verma,Sales,Sales Executive,Pune,2022-09-07,875000
+EMP-106,Ananya Verma,Marketing,Content Specialist,Delhi NCR,2023-05-14,571000
+EMP-107,Vikram Nair,Operations,Ops Analyst,Bengaluru,2025-02-06,742000
+EMP-108,Priya Reddy,Sales,Sales Lead,Bengaluru,2023-10-09,1431000
+EMP-109,Arjun Gupta,Operations,Ops Manager,Mumbai,2023-06-01,1392000
+EMP-110,Neha Iyer,Engineering,Senior Engineer,Pune,2022-01-09,1776000
+EMP-111,Siddharth Joshi,Engineering,Senior Engineer,Pune,2023-03-15,1917000
+EMP-112,Isha Patel,Marketing,Content Specialist,Bengaluru,2021-01-01,847000
+EMP-113,Karan Verma,Marketing,Growth Marketer,Pune,2023-01-16,1099000
+EMP-114,Pooja Nair,Operations,Ops Analyst,Pune,2021-02-17,688000
+EMP-115,Nikhil Nair,HR,People Partner,Mumbai,2022-12-30,1305000
+EMP-116,Riya Iyer,Sales,Sales Lead,Delhi NCR,2022-12-30,1783000
+EMP-117,Aditya Reddy,Engineering,Software Engineer,Bengaluru,2022-04-10,1196000
+EMP-118,Sneha Kapoor,Sales,Account Manager,Mumbai,2023-06-08,1364000
+EMP-119,Rahul Verma,Sales,Sales Executive,Mumbai,2024-04-24,844000
+EMP-120,Kavya Patel,HR,HR Coordinator,Delhi NCR,2022-02-03,611000
+EMP-121,Dev Reddy,Operations,Ops Manager,Pune,2021-09-25,1259000
+EMP-122,Tara Gupta,HR,HR Coordinator,Pune,2021-05-07,671000
+EMP-123,Manish Nair,Engineering,Software Engineer,Pune,2023-07-16,1245000
+EMP-124,Nisha Gupta,HR,People Partner,Pune,2022-05-23,1267000
+EMP-125,Varun Kapoor,Operations,Ops Manager,Bengaluru,2024-10-06,1352000
+EMP-126,Aisha Reddy,Sales,Account Manager,Mumbai,2023-08-16,1065000
+EMP-127,Suresh Mehta,Operations,Ops Manager,Delhi NCR,2022-02-05,1474000
+EMP-128,Shreya Mehta,HR,People Partner,Pune,2021-05-12,959000
+EMP-129,Gaurav Kapoor,Marketing,Growth Marketer,Mumbai,2024-01-04,1120000
+EMP-130,Tanvi Nair,Engineering,Tech Lead,Bengaluru,2022-06-18,2288000

@@ -23,11 +23,14 @@ class Settings(BaseSettings):
     mongodb_db_name: str = "anti_engine"
     mongo_fallback_in_memory: bool = True
 
-    # LLM (Gemini or xAI Grok, with automatic local-analytical fallback)
-    llm_provider: Literal["auto", "gemini", "grok", "local"] = "auto"
+    # LLM (Gemini, Groq, or xAI Grok, with automatic local-analytical fallback)
+    llm_provider: Literal["auto", "gemini", "grok", "groq", "local"] = "auto"
     gemini_api_key: str = ""
     google_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash"
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    groq_base_url: str = "https://api.groq.com/openai/v1"
     xai_api_key: str = ""
     grok_api_key: str = ""
     grok_model: str = "grok-3-mini"
@@ -44,8 +47,21 @@ class Settings(BaseSettings):
         return self.gemini_api_key or self.google_api_key
 
     @property
+    def resolved_groq_key(self) -> str:
+        if self.groq_api_key:
+            return self.groq_api_key
+        # Auto-detect Groq keys (gsk_...) accidentally placed in GROK_API_KEY / XAI_API_KEY
+        candidate = self.grok_api_key or self.xai_api_key
+        if candidate.startswith("gsk_"):
+            return candidate
+        return ""
+
+    @property
     def resolved_grok_key(self) -> str:
-        return self.xai_api_key or self.grok_api_key
+        candidate = self.xai_api_key or self.grok_api_key
+        if candidate.startswith("gsk_"):
+            return ""
+        return candidate
 
     @property
     def active_llm_provider(self) -> str:
@@ -53,11 +69,19 @@ class Settings(BaseSettings):
             return "local"
         if self.llm_provider == "gemini":
             return "gemini" if self.resolved_gemini_key else "local"
+        if self.llm_provider == "groq":
+            return "groq" if self.resolved_groq_key else "local"
         if self.llm_provider == "grok":
-            return "grok" if self.resolved_grok_key else "local"
-        # Auto detection: Gemini first, then Grok, then local analytical engine
+            if self.resolved_grok_key:
+                return "grok"
+            if self.resolved_groq_key:
+                return "groq"
+            return "local"
+        # Auto detection: Gemini first, then Groq, then xAI Grok, then local analytical engine
         if self.resolved_gemini_key:
             return "gemini"
+        if self.resolved_groq_key:
+            return "groq"
         if self.resolved_grok_key:
             return "grok"
         return "local"

@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from backend.agents.planner import has_inventory_check_intent
+from backend.agents.planner import has_inventory_check_intent, wants_recommendations
 from backend.events import fmt_inr, get_current_bus, utc_now_iso
 from backend.llm import get_llm
 from backend.state import DecisionItem, OrchestrationState
@@ -263,24 +263,82 @@ def _build_deterministic_decisions(state: OrchestrationState) -> DecisionBundle:
 
     # Ensure there's always at least one strategic decision even on sales-only queries
     if not decisions and sku_metrics:
-        top_m = sku_metrics[0]
-        decisions.append(
-            DecisionItem(
-                decision_id="DEC-01",
-                priority="HIGH",
-                category="Revenue Growth",
-                title=f"Scale Winning Portfolio Around {top_m.get('sku', 'Top SKU')}",
-                recommendation=f"Increase marketing allocation and inventory buffer behind top revenue driver {top_m.get('name', top_m.get('product_name', ''))} ({fmt_inr(top_m.get('revenue_usd', 0))} revenue, {top_m.get('gross_margin_pct', 0)}% margin).",
-                rationale="Concentrating growth spend on high-margin, high-velocity SKUs maximizes ROI.",
-                estimated_impact_usd=round(float(top_m.get("revenue_usd", 0)) * 0.12, 2),
-                impact_label=f"+{fmt_inr(float(top_m.get('revenue_usd', 0)) * 0.12)} revenue upside",
-                confidence=0.82,
-                owner="Commercial Team",
-                timeline="Within 14 days",
-                supporting_skus=[top_m.get("sku", "")],
-                risks=["Monitor supply coverage before scaling paid acquisition"],
+        q_low = (state.get("user_query") or "").lower()
+        wants_low = any(k in q_low for k in ("lowest", "worst", "bottom", "weakest", "underperform", "slowest", "poor", "least"))
+        if wants_low:
+            low_items = sorted(sku_metrics, key=lambda m: float(m.get("revenue_usd", 0) or 0))[:4]
+            low_names = ", ".join(f"{m.get('name', m.get('sku', ''))} ({m.get('sku', '')})" for m in low_items)
+            low_rev = sum(float(m.get("revenue_usd", 0) or 0) for m in low_items)
+            decisions.append(
+                DecisionItem(
+                    decision_id="DEC-01",
+                    priority="HIGH",
+                    category="Promotions & Recovery",
+                    title=f"Run Targeted Promo / Bundle Test for {len(low_items)} Lowest Performers",
+                    recommendation=f"Pair slow-moving items ({low_names}) with top-selling flagship products or run a limited 15–25% promotional campaign to test demand elasticity.",
+                    rationale="Lowest-revenue SKUs often suffer from low visibility or price resistance rather than pure lack of demand.",
+                    estimated_impact_usd=round(low_rev * 0.25, 2),
+                    impact_label=f"~{fmt_inr(low_rev * 0.25)} upside est.",
+                    confidence=0.80,
+                    owner="Merchandising & Growth",
+                    timeline="Within 14 days",
+                    supporting_skus=[m.get("sku", "") for m in low_items],
+                    risks=["Discounting can temporarily compress gross margin"],
+                )
             )
-        )
+            decisions.append(
+                DecisionItem(
+                    decision_id="DEC-02",
+                    priority="MEDIUM",
+                    category="Pricing & Positioning",
+                    title="Audit Pricing, Placement & Return Rates on Weakest SKUs",
+                    recommendation="Compare unit price vs competitors, improve product page placement/creatives, and inspect customer feedback or return reasons before committing to deeper markdowns.",
+                    rationale="Fixing conversion friction preserves margin better than indefinite clearance discounting.",
+                    estimated_impact_usd=round(low_rev * 0.15, 2),
+                    impact_label="Margin-safe recovery",
+                    confidence=0.76,
+                    owner="Product & Marketing",
+                    timeline="Within 21 days",
+                    supporting_skus=[m.get("sku", "") for m in low_items],
+                    risks=["Requires clean conversion & return-reason tracking"],
+                )
+            )
+            decisions.append(
+                DecisionItem(
+                    decision_id="DEC-03",
+                    priority="MEDIUM",
+                    category="Catalog Rationalization",
+                    title="Evaluate Phase-Out or Cost Renegotiation for Persistent Laggards",
+                    recommendation="If sell-through does not improve after a 30-day test, halt reorders, liquidate remaining stock via B2B/flash channels, and reallocate shelf/ad budget to high-margin leaders.",
+                    rationale="Retiring chronically underperforming SKUs frees working capital and operational focus.",
+                    estimated_impact_usd=round(low_rev * 0.10, 2),
+                    impact_label="Frees budget & focus",
+                    confidence=0.74,
+                    owner="Category Management",
+                    timeline="Next 30–60 days",
+                    supporting_skus=[m.get("sku", "") for m in low_items],
+                    risks=["Check for niche repeat buyers before discontinuing"],
+                )
+            )
+        else:
+            top_m = sku_metrics[0]
+            decisions.append(
+                DecisionItem(
+                    decision_id="DEC-01",
+                    priority="HIGH",
+                    category="Revenue Growth",
+                    title=f"Scale Winning Portfolio Around {top_m.get('sku', 'Top SKU')}",
+                    recommendation=f"Increase marketing allocation and inventory buffer behind top revenue driver {top_m.get('name', top_m.get('product_name', ''))} ({fmt_inr(top_m.get('revenue_usd', 0))} revenue, {top_m.get('gross_margin_pct', 0)}% margin).",
+                    rationale="Concentrating growth spend on high-margin, high-velocity SKUs maximizes ROI.",
+                    estimated_impact_usd=round(float(top_m.get("revenue_usd", 0)) * 0.12, 2),
+                    impact_label=f"+{fmt_inr(float(top_m.get('revenue_usd', 0)) * 0.12)} revenue upside",
+                    confidence=0.82,
+                    owner="Commercial Team",
+                    timeline="Within 14 days",
+                    supporting_skus=[top_m.get("sku", "")],
+                    risks=["Monitor supply coverage before scaling paid acquisition"],
+                )
+            )
 
     # Prioritize ordering slightly based on intent
     if intent == "overstock_clearance":
@@ -296,7 +354,7 @@ def _build_deterministic_decisions(state: OrchestrationState) -> DecisionBundle:
 
 def _is_simple_lookup_query(query: str) -> bool:
     q = query.lower()
-    if has_inventory_check_intent(query):
+    if has_inventory_check_intent(query) or wants_recommendations(query):
         return False
     action_words = [
         "recommend", "suggest", "should", "plan", "action", "strategy", "fix",

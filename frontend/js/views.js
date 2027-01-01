@@ -189,6 +189,37 @@ function renderGenericBlocks(blocks = []) {
         </div>
       `;
     }
+    if (b.type === 'data_table' && (b.rows || []).length) {
+      const cols = b.columns || Object.keys(b.rows[0]);
+      return `
+        <div class="card" style="margin-bottom:12px">
+          <div class="card-header">
+            <h4 style="margin:0;font-size:13px">${esc(b.title || 'Query Results')}</h4>
+          </div>
+          <div class="table-wrap" style="max-height:360px;overflow:auto">
+            <table class="data-table">
+              <thead>
+                <tr>${cols.map((c) => `<th>${esc(c.replace(/_/g, ' '))}</th>`).join('')}</tr>
+              </thead>
+              <tbody>
+                ${b.rows.map((row) => `
+                  <tr>
+                    ${cols.map((c) => {
+                      const v = row[c];
+                      const isNum = typeof v === 'number';
+                      const text = isNum
+                        ? Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 })
+                        : (v == null ? '—' : String(v));
+                      return `<td class="${isNum ? 'mono' : ''}">${esc(text)}</td>`;
+                    }).join('')}
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
     if (b.type === 'anomalies' && (b.items || []).length) {
       return `
         <div class="card" style="margin-bottom:12px">

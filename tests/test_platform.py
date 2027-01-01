@@ -99,10 +99,30 @@ def test_custom_workspace_csv_upload_and_generic_queries(client):
     assert "No stock / inventory data found" in st_miss["final_response"]["headline"]
     assert "mrr" in st_miss["final_response"]["executive_summary"]
 
+    # 6b. Lowest performers + recommendation -> returns decisions and NO KPI strip
+    run_rec = client.post(
+        "/api/workflows/run",
+        json={"workspace_id": ws_id, "query": "can you identify our lowest performers and give recommendation on what to do"},
+    )
+    assert run_rec.status_code == 200
+    resp_rec = run_rec.json()["state_snapshot"]["final_response"]
+    assert resp_rec["show_decisions"] is True
+    assert len(resp_rec["decisions"]) >= 2
+    assert resp_rec["kpis"] == []
+
+    # 6c. Explicit summary request -> shows KPI strip
+    run_sum = client.post(
+        "/api/workflows/run",
+        json={"workspace_id": ws_id, "query": "give me a summary of this dataset and key KPIs"},
+    )
+    assert run_sum.status_code == 200
+    resp_sum = run_sum.json()["state_snapshot"]["final_response"]
+    assert len(resp_sum["kpis"]) >= 1
+
     # 7. Verify workspace isolation in workflow history
     ws_hist = client.get(f"/api/workflows?workspace_id={ws_id}")
     assert ws_hist.status_code == 200
-    assert ws_hist.json()["count"] == 3
+    assert ws_hist.json()["count"] == 5
     demo_hist = client.get("/api/workflows?workspace_id=retail-demo")
     assert demo_hist.json()["count"] == 0
 

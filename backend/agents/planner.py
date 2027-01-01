@@ -158,6 +158,33 @@ def has_inventory_check_intent(query: str) -> bool:
     return any(k in q_low for k in _INVENTORY_CHECK_KEYWORDS)
 
 
+_SUMMARY_KPI_KEYWORDS = (
+    "summary", "summarize", "summarise", "overview", "kpi", "kpis",
+    "snapshot", "dashboard", "key metric", "key metrics", "overall performance",
+    "health check", "executive brief", "high level", "high-level", "recap",
+)
+
+_RECOMMENDATION_KEYWORDS = (
+    "recommend", "recommendation", "recommendations", "suggest", "suggestion",
+    "suggestions", "what to do", "what should we do", "ideas", "idea",
+    "advice", "action plan", "actionable", "next step", "next steps",
+    "how to improve", "how can we", "how should we", "should we",
+    "turn around", "turnaround", "boost", "strategy", "strategies", "fix",
+)
+
+
+def wants_summary_kpis(query: str) -> bool:
+    """Return True only when the user explicitly asks for a summary, overview, or KPIs."""
+    q_low = query.lower()
+    return any(re.search(rf"\b{re.escape(k)}\b", q_low) for k in _SUMMARY_KPI_KEYWORDS)
+
+
+def wants_recommendations(query: str) -> bool:
+    """Return True when the user explicitly asks for recommendations, ideas, or next actions."""
+    q_low = query.lower()
+    return any(re.search(rf"\b{re.escape(k)}\b", q_low) for k in _RECOMMENDATION_KEYWORDS)
+
+
 def _detect_intent_and_agents(query: str) -> tuple[str, bool, bool]:
     q_low = query.lower()
     sales_kw = [
