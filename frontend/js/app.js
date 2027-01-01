@@ -111,20 +111,56 @@ function switchSubtab(name) {
   $$('.subview').forEach((v) => v.classList.toggle('active', v.id === `subview-${name}`));
 }
 
+const NODE_DISPLAY_NAMES = {
+  input: 'User Input',
+  planner: 'Planner',
+  validator: 'Validator',
+  research: 'Research',
+  sales_research: 'Research',
+  inventory_research: 'Research',
+  data_research: 'Research',
+  analysis: 'Analysis',
+  decision: 'Decision',
+  response: 'Response',
+  system: 'System',
+};
+
+const EVENT_TYPE_LABELS = {
+  workflow_started: 'Started',
+  workflow_completed: 'Completed',
+  workflow_failed: 'Error',
+  node_start: 'Started',
+  node_end: 'Finished',
+  tool_call: 'Tool',
+  tool_result: 'Result',
+  checkpoint: 'Saved',
+  info: 'Info',
+};
+
+function mapDagNodeId(nodeId) {
+  if (nodeId === 'sales_research' || nodeId === 'inventory_research' || nodeId === 'data_research') {
+    return 'research';
+  }
+  return nodeId;
+}
+
 function appendTraceEvent(ev) {
   const list = $('#trace-list');
   const empty = list.querySelector('.empty-trace');
   if (empty) empty.remove();
 
   const item = document.createElement('div');
-  const nodeClass = ev.node ? `node-${ev.node}` : '';
+  const mappedNode = mapDagNodeId(ev.node || 'system');
+  const nodeClass = mappedNode ? `node-${mappedNode}` : '';
   const typeClass = `type-${ev.type}`;
   item.className = `trace-item ${nodeClass} ${typeClass}`;
   const timeStr = (ev.timestamp || '').slice(11, 19);
   const dur = ev.duration_ms != null ? ` · ${Math.round(ev.duration_ms)}ms` : '';
+  const nodeLabel = NODE_DISPLAY_NAMES[ev.node] || ev.node || 'System';
+  const typeLabel = EVENT_TYPE_LABELS[ev.type] || ev.type;
   item.innerHTML = `
     <div class="trace-head">
-      <span class="trace-tag">${ev.type === 'checkpoint' ? '💾 MONGO CKPT' : (ev.node || 'system')} · ${ev.type}</span>
+      <span class="trace-tag">${escapeHtml(nodeLabel)} · ${escapeHtml(typeLabel)}</span>
       <span class="trace-time">${timeStr}${dur}</span>
     </div>
     <div class="trace-msg">${escapeHtml(ev.message || '')}</div>
@@ -136,6 +172,42 @@ function appendTraceEvent(ev) {
 
 function escapeHtml(s) {
   return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function renderStateFilterPills() {
+  const container = $('#state-filters');
+  if (!container) return;
+  const preferredOrder = [
+    'plan',
+    'plan_validation',
+    'sales_data',
+    'inventory_data',
+    'analysis_results',
+    'decisions',
+    'evidence',
+    'prior_memory',
+  ];
+  const presentKeys = preferredOrder.filter((k) => {
+    const val = state.sharedState?.[k];
+    if (val == null) return false;
+    if (Array.isArray(val)) return val.length > 0;
+    if (typeof val === 'object') return Object.keys(val).length > 0;
+    return true;
+  });
+  if (state.stateSlice !== 'all' && !presentKeys.includes(state.stateSlice)) {
+    state.stateSlice = 'all';
+  }
+  const pills = ['all', ...presentKeys];
+  container.innerHTML = pills.map((k) => (
+    `<button class="filter-pill ${state.stateSlice === k ? 'active' : ''}" data-slice="${escapeHtml(k)}">${k === 'all' ? 'All' : escapeHtml(k)}</button>`
+  )).join('');
+  container.querySelectorAll('.filter-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      state.stateSlice = pill.dataset.slice;
+      renderStateFilterPills();
+      renderSharedStateJson();
+    });
+  });
 }
 
 function renderSharedStateJson() {
@@ -157,25 +229,63 @@ function renderAllSubtabs() {
   $('#subview-metrics').innerHTML = renderMetricsTableView(state.sharedState);
   $('#subview-checkpoints').innerHTML = renderCheckpointsView(state.checkpoints, state.currentWorkflowId || state.activeThreadId || '');
   $('#ckpt-count').textContent = String(state.checkpoints.length);
+  renderStateFilterPills();
   renderSharedStateJson();
 }
 
 function inspectNode(nodeId) {
   const panel = $('#node-inspector');
   const title = $('#inspector-title');
+  const summaryEl = $('#inspector-summary');
   const box = $('#inspector-json');
+  const s = state.sharedState || {};
   const map = {
-    input: { user_query: state.sharedState.user_query, thread_id: state.sharedState.thread_id, prior_memory: state.sharedState.prior_memory },
-    planner: { plan_attempts: state.sharedState.plan_attempts, plan: state.sharedState.plan },
-    validator: state.sharedState.plan_validation,
-    sales_research: state.sharedState.agent_outputs?.sales_research || state.sharedState.sales_data?.summary,
-    inventory_research: state.sharedState.agent_outputs?.inventory_research || state.sharedState.inventory_data?.summary,
-    analysis: state.sharedState.analysis_results?.portfolio_kpis,
-    decision: { summary: state.sharedState.decision_summary, decisions: state.sharedState.decisions },
-    response: { headline: state.sharedState.final_response?.headline, kpis: state.sharedState.final_response?.kpis },
+    input: {
+      summary: s.user_query ? `Question: "${s.user_query}" (${(s.prior_memory || []).length} prior turn(s)).` : 'Waiting for a request.',
+      data: { user_query: s.user_query, thread_id: s.thread_id, prior_memory: s.prior_memory },
+    },
+    planner: {
+      summary: s.plan ? `Planned intent "${s.plan.intent}" with ${(s.plan.tasks || []).length} task(s).` : 'No plan drafted yet.',
+      data: { plan_attempts: s.plan_attempts, plan: s.plan },
+    },
+    validator: {
+      summary: s.plan_validation ? (s.plan_validation.feedback || `Validation score: ${Math.round((s.plan_validation.score || 0) * 100)}%`) : 'Validation has not run yet.',
+      data: s.plan_validation,
+    },
+    research: {
+      summary: s.agent_outputs?.data_research
+        ? `Returned ${s.agent_outputs.data_research.row_count ?? 0} row(s) across ${(s.agent_outputs.data_research.tables || []).length || 1} table(s).`
+        : (s.sales_data?.summary || s.inventory_data?.summary
+          ? `Sales txns: ${s.sales_data?.summary?.transaction_count ?? 0}, Inventory SKUs: ${s.inventory_data?.summary?.sku_count ?? 0}.`
+          : 'No data queried yet.'),
+      data: s.agent_outputs?.data_research || {
+        sales_research: s.agent_outputs?.sales_research || s.sales_data?.summary,
+        inventory_research: s.agent_outputs?.inventory_research || s.inventory_data?.summary,
+      },
+    },
+    analysis: {
+      summary: s.analysis_results?.sql
+        ? `Ran SQL query returning ${(s.analysis_results.rows || []).length} row(s).`
+        : (s.analysis_results?.summary
+          ? `Analyzed ${s.analysis_results.summary.row_count ?? 0} row(s).`
+          : (s.analysis_results?.portfolio_kpis
+            ? `Computed KPIs across ${s.analysis_results.portfolio_kpis.sku_count ?? 0} SKU(s).`
+            : 'No calculations run yet.')),
+      data: s.analysis_results?.portfolio_kpis || s.analysis_results?.summary || s.analysis_results,
+    },
+    decision: {
+      summary: s.decision_summary || ((s.decisions || []).length ? `Created ${s.decisions.length} recommendation(s).` : 'Skipped (no recommendations requested).'),
+      data: { summary: s.decision_summary, decisions: s.decisions },
+    },
+    response: {
+      summary: s.final_response?.headline || 'Response not generated yet.',
+      data: { headline: s.final_response?.headline, mode: s.final_response?.presentation_mode, kpis: s.final_response?.kpis },
+    },
   };
-  title.textContent = `Node Inspector — ${nodeId}`;
-  box.textContent = JSON.stringify(map[nodeId] ?? { status: 'No state recorded yet for this node.' }, null, 2);
+  const info = map[nodeId] || { summary: 'No details recorded for this step yet.', data: {} };
+  title.textContent = `${NODE_DISPLAY_NAMES[nodeId] || nodeId} — Details`;
+  if (summaryEl) summaryEl.textContent = info.summary;
+  box.textContent = JSON.stringify(info.data ?? {}, null, 2);
   panel.classList.remove('hidden');
 }
 
@@ -197,11 +307,11 @@ function handleStreamEvent(type, ev) {
     $('#workflow-meta-inline').textContent = `${state.currentWorkflowId} · thread ${state.activeThreadId}`;
     renderSharedStateJson();
   } else if (type === 'node_start' && ev.node) {
-    dag.setNodeState(ev.node, { status: 'running' });
+    dag.setNodeState(mapDagNodeId(ev.node), { status: 'running' });
   } else if (type === 'tool_call' && ev.node) {
-    dag.incrementToolCount(ev.node);
+    dag.incrementToolCount(mapDagNodeId(ev.node));
   } else if (type === 'node_end' && ev.node) {
-    dag.setNodeState(ev.node, {
+    dag.setNodeState(mapDagNodeId(ev.node), {
       status: ev.status === 'retrying' ? 'retrying' : 'completed',
       duration_ms: ev.duration_ms,
     });
@@ -212,11 +322,20 @@ function handleStreamEvent(type, ev) {
     }
     if (ev.node === 'validator' && ev.data?.validation) {
       state.sharedState.plan_validation = ev.data.validation;
-      for (const skipped of ev.data.skipped_agents || []) {
-        dag.setNodeState(skipped, { status: 'skipped' });
+      const skipped = ev.data.skipped_agents || [];
+      const active = ev.data.active_agents || [];
+      for (const s of skipped) {
+        const mapped = mapDagNodeId(s);
+        if (mapped === 'research') {
+          const researchStillActive = active.some((a) => mapDagNodeId(a) === 'research');
+          if (!researchStillActive) dag.setNodeState('research', { status: 'skipped' });
+        } else {
+          dag.setNodeState(mapped, { status: 'skipped' });
+        }
       }
       $('#subview-plan').innerHTML = renderPlanView(state.sharedState);
     }
+    renderStateFilterPills();
     renderSharedStateJson();
   } else if (type === 'checkpoint') {
     const step = ev.data?.step || state.checkpoints.length + 1;
@@ -494,13 +613,20 @@ async function loadSavedWorkflow(workflowId) {
 
     dag.reset();
     dag.setNodeState('input', { status: 'completed' });
-    for (const n of detail.active_agents || []) {
-      const tr = (state.sharedState.trace || []).find((t) => t.node === n);
+    const mappedActive = new Set((detail.active_agents || []).map(mapDagNodeId));
+    for (const n of mappedActive) {
+      const tr = (state.sharedState.trace || []).find((t) => mapDagNodeId(t.node) === n);
       dag.setNodeState(n, { status: 'completed', duration_ms: tr?.duration_ms ?? null });
     }
-    for (const n of detail.skipped_agents || []) dag.setNodeState(n, { status: 'skipped' });
+    for (const n of detail.skipped_agents || []) {
+      const mapped = mapDagNodeId(n);
+      if (!mappedActive.has(mapped)) dag.setNodeState(mapped, { status: 'skipped' });
+    }
     const toolCounts = {};
-    for (const tc of state.sharedState.tool_calls || []) toolCounts[tc.agent] = (toolCounts[tc.agent] || 0) + 1;
+    for (const tc of state.sharedState.tool_calls || []) {
+      const key = mapDagNodeId(tc.agent);
+      toolCounts[key] = (toolCounts[key] || 0) + 1;
+    }
     for (const [k, v] of Object.entries(toolCounts)) dag.setNodeState(k, { tool_count: v });
 
     setRunBadge(detail.status || 'completed', detail.status || 'Loaded');

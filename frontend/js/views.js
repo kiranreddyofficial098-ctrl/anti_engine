@@ -529,7 +529,66 @@ export function renderPlanView(stateSnapshot) {
 export function renderMetricsTableView(stateSnapshot) {
   const rows = stateSnapshot?.analysis_results?.sku_metrics || [];
   if (!rows.length) {
-    return `<div class="empty-state compact"><h3>No SKU metrics yet</h3><p>Run a workflow to inspect per-SKU calculations.</p></div>`;
+    // Generic custom-dataset fallback: render SQL table rows or ranked top/bottom rows
+    const sqlRows = stateSnapshot?.analysis_results?.rows || [];
+    const sqlCols = stateSnapshot?.analysis_results?.columns || (sqlRows[0] ? Object.keys(sqlRows[0]) : []);
+    if (sqlRows.length && sqlCols.length) {
+      return `
+        <div class="card">
+          <div class="card-header">
+            <h4 style="margin:0;font-size:13px">Query Breakdown (${sqlRows.length} row${sqlRows.length === 1 ? '' : 's'})</h4>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>${sqlCols.map((c) => `<th>${esc(c.replace(/_/g, ' '))}</th>`).join('')}</tr>
+              </thead>
+              <tbody>
+                ${sqlRows.map((r) => `
+                  <tr>
+                    ${sqlCols.map((c) => {
+                      const v = r[c];
+                      const isNum = typeof v === 'number';
+                      const text = isNum ? Number(v).toLocaleString('en-US', { maximumFractionDigits: 2 }) : (v == null ? '—' : String(v));
+                      return `<td class="${isNum ? 'mono' : ''}">${esc(text)}</td>`;
+                    }).join('')}
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    const topRows = stateSnapshot?.analysis_results?.top_rows || [];
+    if (topRows.length) {
+      return `
+        <div class="card">
+          <div class="card-header">
+            <h4 style="margin:0;font-size:13px">Data Breakdown (${topRows.length} items)</h4>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>#</th><th>Label</th><th>Value</th><th>Rows</th><th>Share</th></tr></thead>
+              <tbody>
+                ${topRows.map((r) => `
+                  <tr>
+                    <td class="mono">${r.rank ?? '—'}</td>
+                    <td>${esc(r.label)}</td>
+                    <td class="mono">${Number(r.value || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })}</td>
+                    <td class="mono">${r.count ?? 0}</td>
+                    <td class="mono">${r.share_pct ?? 0}%</td>
+                  </tr>
+                `).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      `;
+    }
+
+    return `<div class="empty-state compact"><h3>No data breakdown yet</h3><p>Run a request to inspect structured rows, metrics, and calculations here.</p></div>`;
   }
   const hasInv = 'days_of_supply' in rows[0];
   return `

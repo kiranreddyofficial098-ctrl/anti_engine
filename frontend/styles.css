@@ -947,6 +947,20 @@ code {
   margin-bottom: 6px;
   font-size: 12px;
 }
+.inspector-summary {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+details.inspector-raw > summary {
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--primary);
+  margin-bottom: 6px;
+  user-select: none;
+}
 
 /* Trace inside right rail */
 .rail-trace-section {

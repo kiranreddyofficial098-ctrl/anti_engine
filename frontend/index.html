@@ -97,17 +97,17 @@
               </span>
               <span class="tab-label">Plan &amp; Validation</span>
             </button>
-            <button class="panel-tab" data-subtab="metrics" title="SKU Analytics">
+            <button class="panel-tab" data-subtab="metrics" title="Data Breakdown">
               <span class="tab-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>
               </span>
-              <span class="tab-label">SKU Analytics</span>
+              <span class="tab-label">Data Breakdown</span>
             </button>
-            <button class="panel-tab" data-subtab="state" title="Shared State">
+            <button class="panel-tab" data-subtab="state" title="Workflow State">
               <span class="tab-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
               </span>
-              <span class="tab-label">Shared State</span>
+              <span class="tab-label">Workflow State</span>
             </button>
             <button class="panel-tab" data-subtab="checkpoints" title="Checkpoints">
               <span class="tab-icon" aria-hidden="true">
@@ -146,20 +146,13 @@
               </div>
 
               <div class="subview" id="subview-metrics">
-                <div class="empty-state compact"><h3>No SKU metrics yet</h3><p>The Analysis Agent calculates days of supply, turnover, ABC tier, and reorder quantities here.</p></div>
+                <div class="empty-state compact"><h3>No data breakdown yet</h3><p>Run a request to inspect structured rows, metrics, and calculations here.</p></div>
               </div>
 
               <div class="subview" id="subview-state">
                 <div class="state-toolbar">
                   <div class="filter-pills" id="state-filters">
                     <button class="filter-pill active" data-slice="all">All</button>
-                    <button class="filter-pill" data-slice="plan">plan</button>
-                    <button class="filter-pill" data-slice="sales_data">sales_data</button>
-                    <button class="filter-pill" data-slice="inventory_data">inventory_data</button>
-                    <button class="filter-pill" data-slice="analysis_results">analysis_results</button>
-                    <button class="filter-pill" data-slice="decisions">decisions</button>
-                    <button class="filter-pill" data-slice="evidence">evidence</button>
-                    <button class="filter-pill" data-slice="prior_memory">prior_memory</button>
                   </div>
                   <button class="btn btn-ghost btn-sm" id="copy-state-btn">Copy JSON</button>
                 </div>
@@ -167,7 +160,7 @@
               </div>
 
               <div class="subview" id="subview-checkpoints">
-                <div class="empty-state compact"><h3>No checkpoints yet</h3><p>Each LangGraph node writes a snapshot to MongoDB <code>langgraph_checkpoints</code>.</p></div>
+                <div class="empty-state compact"><h3>No checkpoints yet</h3><p>Saved automatically during LangGraph workflow runs for step-by-step replay.</p></div>
               </div>
             </div>
           </div>
@@ -215,24 +208,28 @@
           </div>
           <div class="dag-legend">
             <span><i class="legend-dot idle"></i>Pending</span>
-            <span><i class="legend-dot running"></i>Active</span>
+            <span><i class="legend-dot running"></i>Running</span>
             <span><i class="legend-dot completed"></i>Done</span>
-            <span><i class="legend-dot skipped"></i>Skip</span>
+            <span><i class="legend-dot skipped"></i>Skipped</span>
           </div>
         </div>
 
         <div class="rail-dag-section">
           <div class="dag-wrap" id="dag-container"></div>
-          <div class="dag-tip">Click any agent node to inspect its state</div>
+          <div class="dag-tip">Click any step to inspect what it did</div>
         </div>
 
         <!-- Inline Node Inspector -->
         <div class="node-inspector hidden" id="node-inspector">
           <div class="node-inspector-head">
-            <strong id="inspector-title">Node Inspector</strong>
+            <strong id="inspector-title">Step Details</strong>
             <button class="btn-icon" id="close-inspector-btn" title="Close">✕</button>
           </div>
-          <pre class="code-box compact" id="inspector-json"></pre>
+          <p class="inspector-summary" id="inspector-summary"></p>
+          <details class="inspector-raw">
+            <summary>View Raw JSON</summary>
+            <pre class="code-box compact" id="inspector-json"></pre>
+          </details>
         </div>
 
         <!-- Event Trace inside Right Rail -->
@@ -242,7 +239,7 @@
             <span class="meta-inline" id="trace-count">0 events</span>
           </div>
           <div class="trace-list" id="trace-list">
-            <div class="empty-trace">Live SSE events, MongoDB tool calls &amp; checkpoints stream here.</div>
+            <div class="empty-trace">Live progress, tool calls &amp; checkpoints appear here as a request runs.</div>
           </div>
         </div>
       </aside>
