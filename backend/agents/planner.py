@@ -166,10 +166,11 @@ _SUMMARY_KPI_KEYWORDS = (
 
 _RECOMMENDATION_KEYWORDS = (
     "recommend", "recommendation", "recommendations", "suggest", "suggestion",
-    "suggestions", "what to do", "what should we do", "ideas", "idea",
+    "suggestions", "what to do", "what should we do", "what should i do", "ideas", "idea",
     "advice", "action plan", "actionable", "next step", "next steps",
-    "how to improve", "how can we", "how should we", "should we",
-    "turn around", "turnaround", "boost", "strategy", "strategies", "fix",
+    "how to improve", "how to increase", "how to boost", "how to reduce", "how to fix",
+    "how can we", "how can i", "how should we", "how do i", "ways to",
+    "should we", "turn around", "turnaround", "boost", "optimize", "strategy", "strategies", "fix",
 )
 
 
