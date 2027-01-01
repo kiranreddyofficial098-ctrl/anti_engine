@@ -26,9 +26,12 @@ from backend.events import WorkflowEventBus, _json_safe
 from backend.graph import execute_workflow
 from backend.llm import get_llm_status
 from backend.memory import (
+    add_workspace_memory,
     delete_workflow,
+    delete_workspace_memory,
     get_workflow_detail,
     list_workflows,
+    list_workspace_memory,
     recall_thread_memory,
 )
 from backend.seed_data import seed_database
@@ -98,6 +101,11 @@ class WorkspaceUpdateRequest(BaseModel):
     locale: str | None = Field(default=None, max_length=16)
     prompt_chips: list[dict[str, str]] | None = None
     mcp_servers: list[dict[str, Any]] | None = None
+
+
+class WorkspaceMemoryRequest(BaseModel):
+    content: str = Field(..., min_length=2, max_length=500)
+    category: str = Field(default="note", max_length=40)
 
 
 class SeedRequest(BaseModel):
@@ -319,6 +327,28 @@ def api_delete_workflow(workflow_id: str) -> dict[str, Any]:
 def api_thread_memory(thread_id: str, limit: int = Query(default=10, ge=1, le=50)) -> dict[str, Any]:
     turns = recall_thread_memory(thread_id, limit=limit)
     return {"thread_id": thread_id, "turns": turns, "count": len(turns)}
+
+
+@app.get("/api/workspaces/{workspace_id}/memory")
+def api_list_workspace_memory(workspace_id: str) -> dict[str, Any]:
+    items = list_workspace_memory(workspace_id)
+    return {"workspace_id": workspace_id, "items": items, "count": len(items)}
+
+
+@app.post("/api/workspaces/{workspace_id}/memory")
+def api_add_workspace_memory(workspace_id: str, payload: WorkspaceMemoryRequest) -> dict[str, Any]:
+    ws = get_workspace(workspace_id)
+    if not ws:
+        raise HTTPException(status_code=404, detail=f"Workspace '{workspace_id}' not found")
+    return add_workspace_memory(workspace_id, payload.content, payload.category)
+
+
+@app.delete("/api/workspaces/{workspace_id}/memory/{memory_id}")
+def api_delete_workspace_memory(workspace_id: str, memory_id: str) -> dict[str, Any]:
+    ok = delete_workspace_memory(workspace_id, memory_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Memory note not found")
+    return {"deleted": True, "memory_id": memory_id}
 
 
 @app.get("/api/data/overview/stats")

@@ -77,6 +77,30 @@ export async function fetchRegistry() {
   return res.json();
 }
 
+export async function fetchWorkspaceMemory(workspaceId) {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/memory`);
+  if (!res.ok) throw new Error('Failed to load workspace memory');
+  return res.json();
+}
+
+export async function addWorkspaceMemory(workspaceId, content, category = 'note') {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/memory`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content, category }),
+  });
+  if (!res.ok) throw new Error('Failed to save memory note');
+  return res.json();
+}
+
+export async function deleteWorkspaceMemory(workspaceId, memoryId) {
+  const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/memory/${encodeURIComponent(memoryId)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error('Failed to delete memory note');
+  return res.json();
+}
+
 export async function fetchWorkflowDetail(workflowId) {
   const res = await fetch(`/api/workflows/${encodeURIComponent(workflowId)}`);
   if (!res.ok) throw new Error(`Workflow ${workflowId} not found`);

@@ -30,6 +30,7 @@ from backend.llm import get_llm_candidates
 from backend.memory import (
     create_workflow_record,
     finalize_workflow_record,
+    list_workspace_memory,
     recall_thread_memory,
 )
 from backend.state import DecisionItem
@@ -470,6 +471,7 @@ def execute_generic_workflow(
 
     create_workflow_record(wf_id, th_id, user_query, "generic-schema-engine", workspace_id=ws_id)
     prior_memory = recall_thread_memory(th_id, limit=5, workspace_id=ws_id)
+    workspace_memory = list_workspace_memory(ws_id, limit=10)
     t0 = time.perf_counter()
 
     def _emit(event_type: str, node: str, status: str, message: str, duration_ms: float | None = None, data: dict[str, Any] | None = None) -> None:
@@ -551,6 +553,7 @@ def execute_generic_workflow(
                 conn=conn,
                 catalog=catalog,
                 prior_memory=prior_memory,
+                workspace_memory=workspace_memory,
             )
         except Exception:
             sql_outcome = None

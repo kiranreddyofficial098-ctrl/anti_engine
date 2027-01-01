@@ -300,6 +300,16 @@
         </div>
       </div>
 
+      <!-- Persistent Workspace Memory (remembered across all threads) -->
+      <div class="ws-memory-bar">
+        <form class="ws-memory-form" id="ws-memory-form">
+          <span class="meta-inline" style="font-weight:600">Workspace Memory:</span>
+          <input type="text" class="search-input ws-mem-input" id="new-mem-input" placeholder="Add a persistent rule or fact (e.g. Focus on Engineering overtime)…" />
+          <button type="submit" class="btn btn-ghost btn-sm">+ Remember</button>
+        </form>
+        <div class="ws-memory-pills" id="ws-memory-pills"></div>
+      </div>
+
       <section class="kpi-strip" id="data-kpi-strip"></section>
       <div class="card fullscreen-card">
         <div class="card-header">

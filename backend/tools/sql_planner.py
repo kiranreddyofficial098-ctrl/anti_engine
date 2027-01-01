@@ -205,6 +205,7 @@ def plan_and_execute_sql(
     conn: sqlite3.Connection,
     catalog: list[dict[str, Any]],
     prior_memory: list[dict[str, Any]] | None = None,
+    workspace_memory: list[dict[str, Any]] | None = None,
 ) -> tuple[SQLQueryPlan, dict[str, Any] | None, str] | None:
     """Use the configured LLM to synthesize, validate, and run a read-only SQLite query.
 
@@ -220,10 +221,20 @@ def plan_and_execute_sql(
 
     schema_text = _format_catalog_for_prompt(catalog)
     mem_text = ""
-    if prior_memory:
-        mem_text = "\nPrior conversation turns:\n" + "\n".join(
-            f"- Q: {m.get('user_query')} | Result: {m.get('headline')}" for m in prior_memory[-3:]
+    if workspace_memory:
+        mem_text += "\nWorkspace long-term memory (facts & preferences):\n" + "\n".join(
+            f"- [{m.get('category', 'note')}] {m.get('content')}" for m in workspace_memory[:8]
         )
+    if prior_memory:
+        turns = []
+        for m in prior_memory[-3:]:
+            turn_str = f"- Q: {m.get('user_query')} | Result: {m.get('headline')}"
+            if m.get("sql"):
+                turn_str += f" | SQL: {m.get('sql')}"
+            if m.get("sample_rows"):
+                turn_str += f" | Top rows: {m.get('sample_rows')[:3]}"
+            turns.append(turn_str)
+        mem_text += "\nPrior conversation turns in this thread (use to resolve pronouns like 'them', 'those', 'these'):\n" + "\n".join(turns)
 
     base_prompt = (
         "You are an expert SQLite data analyst for a multi-domain agent orchestration platform.\n"

@@ -119,6 +119,26 @@ def test_custom_workspace_csv_upload_and_generic_queries(client):
     resp_sum = run_sum.json()["state_snapshot"]["final_response"]
     assert len(resp_sum["kpis"]) >= 1
 
+    # 6d. Workspace long-term memory CRUD + rich thread memory recall
+    mem_add = client.post(
+        f"/api/workspaces/{ws_id}/memory",
+        json={"content": "Focus on Enterprise plan retention", "category": "rule"},
+    )
+    assert mem_add.status_code == 200
+    mem_id = mem_add.json()["memory_id"]
+
+    mem_list = client.get(f"/api/workspaces/{ws_id}/memory")
+    assert mem_list.status_code == 200
+    assert any(m["memory_id"] == mem_id for m in mem_list.json()["items"])
+
+    th_id = run_rec.json()["thread_id"]
+    th_mem = client.get(f"/api/threads/{th_id}/memory")
+    assert th_mem.status_code == 200
+    assert th_mem.json()["count"] == 1
+    assert "sample_rows" in th_mem.json()["turns"][0]
+
+    assert client.delete(f"/api/workspaces/{ws_id}/memory/{mem_id}").status_code == 200
+
     # 7. Verify workspace isolation in workflow history
     ws_hist = client.get(f"/api/workflows?workspace_id={ws_id}")
     assert ws_hist.status_code == 200

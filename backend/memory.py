@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from pymongo import DESCENDING
@@ -110,17 +111,31 @@ def finalize_workflow_record(
 
     # Append condensed turn memory for multi-turn follow-up queries in the same thread
     if status == "completed":
-        memory_doc = {
-            "thread_id": thread_id,
-            "workspace_id": workspace_id,
-            "workflow_id": workflow_id,
-            "user_query": user_query,
-            "intent": (final_state.get("plan") or {}).get("intent", "general"),
-            "headline": headline,
-            "top_decisions": [d.get("title", "") for d in decisions[:3]],
-            "kpis": final_resp.get("kpis", [])[:4],
-            "timestamp": now,
-        }
+        analysis = final_state.get("analysis_results") or {}
+        sample_rows: list[dict[str, Any]] = []
+        if isinstance(analysis.get("rows"), list) and analysis["rows"]:
+            sample_rows = analysis["rows"][:5]
+        elif isinstance(analysis.get("top_rows"), list) and analysis["top_rows"]:
+            sample_rows = analysis["top_rows"][:5]
+        elif isinstance(final_resp.get("stock_check_items"), list) and final_resp["stock_check_items"]:
+            sample_rows = final_resp["stock_check_items"][:5]
+
+        memory_doc = _json_safe(
+            {
+                "thread_id": thread_id,
+                "workspace_id": workspace_id,
+                "workflow_id": workflow_id,
+                "user_query": user_query,
+                "intent": (final_state.get("plan") or {}).get("intent", "general"),
+                "headline": headline,
+                "summary": final_resp.get("executive_summary", ""),
+                "sql": analysis.get("sql", ""),
+                "sample_rows": sample_rows,
+                "top_decisions": [d.get("title", "") for d in decisions[:3]],
+                "kpis": final_resp.get("kpis", [])[:4],
+                "timestamp": now,
+            }
+        )
         db.conversation_memory.insert_one(memory_doc)
 
     return _json_safe(db.workflows.find_one({"workflow_id": workflow_id}, {"_id": 0}) or {})
@@ -140,7 +155,37 @@ def recall_thread_memory(
         .sort("timestamp", DESCENDING)
         .limit(limit)
     )
-    return list(reversed(docs))
+    return _json_safe(list(reversed(docs)))
+
+
+def add_workspace_memory(workspace_id: str, content: str, category: str = "note") -> dict[str, Any]:
+    """Persist a long-term fact, preference, or rule for a workspace across all threads."""
+    db = get_db()
+    doc = {
+        "memory_id": f"mem-{uuid.uuid4().hex[:8]}",
+        "workspace_id": workspace_id,
+        "content": content.strip(),
+        "category": category.strip() or "note",
+        "created_at": utc_now_iso(),
+    }
+    db.workspace_memory.insert_one(dict(doc))
+    return _json_safe(doc)
+
+
+def list_workspace_memory(workspace_id: str, limit: int = 20) -> list[dict[str, Any]]:
+    db = get_db()
+    docs = list(
+        db.workspace_memory.find({"workspace_id": workspace_id}, {"_id": 0})
+        .sort("created_at", DESCENDING)
+        .limit(limit)
+    )
+    return _json_safe(docs)
+
+
+def delete_workspace_memory(workspace_id: str, memory_id: str) -> bool:
+    db = get_db()
+    res = db.workspace_memory.delete_one({"workspace_id": workspace_id, "memory_id": memory_id})
+    return res.deleted_count > 0
 
 
 def list_workflows(

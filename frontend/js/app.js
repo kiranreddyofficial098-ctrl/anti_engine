@@ -3,15 +3,18 @@
  */
 
 import {
+  addWorkspaceMemory,
   createWorkspace,
   deleteWorkflow,
   deleteWorkspace,
+  deleteWorkspaceMemory,
   fetchCollection,
   fetchDataOverview,
   fetchDatasetRows,
   fetchHealth,
   fetchWorkflowDetail,
   fetchWorkflows,
+  fetchWorkspaceMemory,
   fetchWorkspaces,
   reseedDatabase,
   streamWorkflow,
@@ -367,6 +370,7 @@ function handleStreamEvent(type, ev) {
     setRunBadge('completed', 'Completed');
     $('#workflow-meta-inline').textContent =
       `${state.currentWorkflowId} · ${Math.round(ev.duration_ms || 0)}ms · ${state.checkpoints.length} ckpts saved`;
+    saveSessionToStorage();
     updateThreadBanner();
     renderAllSubtabs();
     refreshHistoryCount();
@@ -434,18 +438,82 @@ function toggleWorkspaceMenu() {
   $('#ws-trigger-btn')?.setAttribute('aria-expanded', String(willOpen));
 }
 
+function saveSessionToStorage() {
+  const wsId = state.activeWorkspaceId || 'retail-demo';
+  const key = `antiengine_session_${wsId}`;
+  if (state.activeThreadId || state.currentWorkflowId) {
+    localStorage.setItem(key, JSON.stringify({
+      thread_id: state.activeThreadId,
+      workflow_id: state.currentWorkflowId,
+      turns: state.activeThreadTurns,
+    }));
+  } else {
+    localStorage.removeItem(key);
+  }
+}
+
+async function restoreSessionForWorkspace(wsId) {
+  try {
+    const raw = localStorage.getItem(`antiengine_session_${wsId}`);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (saved?.workflow_id) {
+      await loadSavedWorkflow(saved.workflow_id, { silent: true });
+      if (saved.turns != null) {
+        state.activeThreadTurns = saved.turns;
+        updateThreadBanner();
+      }
+    } else if (saved?.thread_id) {
+      state.activeThreadId = saved.thread_id;
+      state.activeThreadTurns = saved.turns || 0;
+      updateThreadBanner();
+    }
+  } catch {
+    // Saved workflow may have been deleted; clear stale entry
+    localStorage.removeItem(`antiengine_session_${wsId}`);
+  }
+}
+
+async function loadWorkspaceMemoryUI() {
+  const container = $('#ws-memory-pills');
+  if (!container) return;
+  try {
+    const res = await fetchWorkspaceMemory(state.activeWorkspaceId);
+    const items = res.items || [];
+    if (!items.length) {
+      container.innerHTML = '<span class="meta-inline">No persistent workspace notes yet.</span>';
+      return;
+    }
+    container.innerHTML = items.map((m) => `
+      <span class="mem-pill">
+        <span>${escapeHtml(m.content)}</span>
+        <button class="mem-pill-del" type="button" data-mem-id="${escapeHtml(m.memory_id)}" title="Remove memory">✕</button>
+      </span>
+    `).join('');
+    container.querySelectorAll('.mem-pill-del').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await deleteWorkspaceMemory(state.activeWorkspaceId, btn.dataset.memId);
+        loadWorkspaceMemoryUI();
+        toast('Removed workspace memory note', 'info');
+      });
+    });
+  } catch { /* ignore */ }
+}
+
 function selectWorkspace(workspaceId) {
   closeWorkspaceMenu();
   if (workspaceId === state.activeWorkspaceId) return;
   state.activeWorkspaceId = workspaceId;
   state.activeThreadId = null;
   state.activeThreadTurns = 0;
+  state.currentWorkflowId = null;
   state.activeDatasetId = null;
   state.dataPage = 0;
   updateThreadBanner();
   renderWorkspaceMenu();
   applyActiveWorkspaceUI();
   refreshHistoryCount();
+  restoreSessionForWorkspace(workspaceId);
   if ($('#view-history').classList.contains('active')) loadHistory();
   if ($('#view-data').classList.contains('active')) loadDataTab();
   toast(`Switched to workspace: ${getActiveWorkspace()?.name || state.activeWorkspaceId}`, 'info');
@@ -618,7 +686,7 @@ async function loadHistory() {
   }
 }
 
-async function loadSavedWorkflow(workflowId) {
+async function loadSavedWorkflow(workflowId, { silent = false } = {}) {
   try {
     const detail = await fetchWorkflowDetail(workflowId);
     state.currentWorkflowId = detail.workflow_id;
@@ -626,8 +694,8 @@ async function loadSavedWorkflow(workflowId) {
     state.sharedState = detail.state_snapshot || {};
     state.checkpoints = detail.checkpoints || [];
     state.events = detail.events || [];
+    state.activeThreadTurns = Math.max(1, (state.sharedState.prior_memory || []).length + 1);
 
-    $('#query-input').value = detail.user_query || '';
     $('#trace-list').innerHTML = '';
     for (const ev of state.events) appendTraceEvent(ev);
 
@@ -652,17 +720,22 @@ async function loadSavedWorkflow(workflowId) {
     setRunBadge(detail.status || 'completed', detail.status || 'Loaded');
     $('#workflow-meta-inline').textContent =
       `Loaded ${detail.workflow_id} · ${Math.round(detail.duration_ms || 0)}ms · ${state.checkpoints.length} ckpts`;
+    saveSessionToStorage();
     updateThreadBanner();
     renderAllSubtabs();
-    switchView('orchestrator');
-    switchSubtab('response');
-    toast(`Loaded persisted workflow ${workflowId}`, 'ok');
+    if (!silent) {
+      switchView('orchestrator');
+      switchSubtab('response');
+      toast(`Loaded persisted workflow ${workflowId}`, 'ok');
+    }
   } catch (err) {
-    toast(err.message, 'err');
+    if (!silent) toast(err.message, 'err');
+    else throw err;
   }
 }
 
 async function loadDataTab() {
+  loadWorkspaceMemoryUI();
   const ws = getActiveWorkspace();
   const tabsEl = $('#collection-tabs');
   if (ws && ws.domain === 'custom_dataset') {
@@ -865,6 +938,21 @@ function bindEvents() {
     });
   });
 
+  $('#ws-memory-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = $('#new-mem-input');
+    const content = (input?.value || '').trim();
+    if (!content) return;
+    try {
+      await addWorkspaceMemory(state.activeWorkspaceId, content, 'note');
+      input.value = '';
+      await loadWorkspaceMemoryUI();
+      toast('Saved persistent workspace memory', 'ok');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+
   $('#new-thread-btn').addEventListener('click', () => {
     state.activeThreadId = null;
     state.activeThreadTurns = 0;
@@ -872,6 +960,7 @@ function bindEvents() {
     state.sharedState = {};
     state.checkpoints = [];
     state.events = [];
+    saveSessionToStorage();
     updateThreadBanner();
     dag.reset();
     setRunBadge('idle', 'Idle');
@@ -896,6 +985,7 @@ function bindEvents() {
   $('#detach-thread-btn').addEventListener('click', () => {
     state.activeThreadId = null;
     state.activeThreadTurns = 0;
+    saveSessionToStorage();
     updateThreadBanner();
   });
 
@@ -951,6 +1041,7 @@ async function init() {
   setRailCollapsed(savedRail !== '0');
   bindEvents();
   await loadWorkspaces();
+  await restoreSessionForWorkspace(state.activeWorkspaceId);
   loadStatus();
   refreshHistoryCount();
 }

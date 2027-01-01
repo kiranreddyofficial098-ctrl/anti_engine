@@ -134,6 +134,7 @@ def ensure_indexes(db: Database) -> None:
 
         db.workflow_events.create_index([("workflow_id", ASCENDING), ("seq", ASCENDING)])
         db.conversation_memory.create_index([("thread_id", ASCENDING), ("timestamp", DESCENDING)])
+        db.workspace_memory.create_index([("workspace_id", ASCENDING), ("created_at", DESCENDING)])
 
         # LangGraph checkpoints
         db.langgraph_checkpoints.create_index(
